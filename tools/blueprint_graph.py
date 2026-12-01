@@ -172,20 +172,70 @@ def build(blueprint, name: str) -> dict:
     }
 
 
+def solid(blueprint):
+    """newer dimos composes into a MetaBlueprint whose choices resolve to a plain Blueprint"""
+    from dimos.core.coordination.blueprints import autoconnect
+
+    blueprint = autoconnect(blueprint)
+    return blueprint.solidify() if hasattr(blueprint, "solidify") else blueprint
+
+
+def from_file(target: str) -> None:
+    """`path.py` (every blueprint in it) or `path.py:name` (one, underscore names included), as {"graphs": [...]}."""
+    import importlib
+    import importlib.util
+    from pathlib import Path
+
+    path, _, wanted = target.partition(".py:")
+    path = Path(path if path.endswith(".py") else f"{path}.py").resolve()
+    # import it as the package module it is, so its relative imports work; the repo root holds pyproject.toml
+    root = next((parent for parent in path.parents if (parent / "pyproject.toml").exists()), Path.cwd().resolve())
+    try:
+        dotted = ".".join(path.relative_to(root).with_suffix("").parts)
+        sys.path.insert(0, str(root))
+        module = importlib.import_module(dotted)
+    except ValueError:
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    # only the blueprints this file defines, not ones it imports
+    import ast
+    defined = {
+        target.id for node in ast.parse(path.read_text()).body if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(target, ast.Name)
+    }
+    found = {
+        name: value for name, value in vars(module).items()
+        if name in defined and hasattr(value, "blueprints") and (hasattr(value, "solidify") or hasattr(value, "active_blueprints"))
+    }
+    if wanted:
+        if wanted not in found:
+            print(f"blueprint_graph: {path} has no blueprint named {wanted} (it has: {', '.join(found) or 'none'})", file=sys.stderr)
+            print(json.dumps({"file": str(path), "graphs": [], "unknown": True}))
+            return
+        found = {wanted: found[wanted]}
+    graphs = []
+    for name, blueprint in found.items():
+        try:
+            graphs.append(build(solid(blueprint), name))
+        except Exception as error:
+            graphs.append({"blueprint": name, "modules": {}, "edges": [], "unknown": True, "error": str(error)})
+    print(json.dumps({"file": str(path), "graphs": graphs}))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("blueprint")
+    parser.add_argument("blueprint", help="a registered blueprint name, or path.py / path.py:name")
     arguments = parser.parse_args()
+    if ".py" in arguments.blueprint:
+        from_file(arguments.blueprint)
+        return
 
-    from dimos.core.coordination.blueprints import autoconnect
     from dimos.robot.get_all_blueprints import get_by_name_or_exit
 
     try:
-        blueprint = autoconnect(get_by_name_or_exit(arguments.blueprint))
-        # newer dimos composes into a MetaBlueprint whose choices resolve to a plain Blueprint
-        if hasattr(blueprint, "solidify"):
-            blueprint = blueprint.solidify()
+        blueprint = solid(get_by_name_or_exit(arguments.blueprint))
     except SystemExit:
         # get_by_name_or_exit already said why; report it as data rather than
         # letting the exit code be the only thing the caller sees.

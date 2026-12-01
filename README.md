@@ -262,8 +262,8 @@ dtk gen_blue                # regenerate all_blueprints.py; only inside a dimos 
 ### Drawing a blueprint
 
 ```sh
-dtk graph unitree-go2-agentic        # writes ~/.cache/dtk/graph/<blueprint>.html and opens it
-dtk graph <blueprint> -o graph.html  # somewhere else; --no-open, --json for the raw data
+dtk graph path/to/blueprints.py          # every blueprint the file defines, one page each, opened
+dtk graph path/to/blueprints.py:_name    # one of them (underscore names too); -o, --no-open, --json
 ```
 
 One self-contained page drawn by dimos-react's `BlueprintGraph`, the same graph Desktop's Launcher
