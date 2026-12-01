@@ -15,6 +15,20 @@ All in the dtk repo (`~/repos/dtk`):
 - `pr_check/python_ast.js`: tree-sitter helpers for Python (`parsePython`, `findAll`, `kids`, `lineOf`, `nameOf`,
   `baseNames`, `calleeName`, `topLevelAssignments`, `importedNames`).
 
+## Checkers kept outside dtk
+
+dtk's config (`~/.config/dtk/config.json`, or `$DTK_CONFIG`; `dtk config` shows it) can add checkers from other
+places and turn built-in ones off:
+
+```json
+{ "pr_check": { "checkers": ["~/my_checkers/", "~/other/one_checker.js"], "disabled": ["frame_names"] } }
+```
+
+A folder loads every `.js` in it; paths can be relative to the config file, start with `~`, or be URLs. Each file is
+a checker exactly like the ones below. One that fails to load shows up in `errors` (and `dtk pr_check --list`).
+Import dtk's helpers by URL (`https://raw.githubusercontent.com/jeff-hykin/dtk/master/pr_check/python_ast.js`) or a
+path to a dtk checkout.
+
 ## A checker
 
 ```js

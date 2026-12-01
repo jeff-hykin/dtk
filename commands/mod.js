@@ -3,6 +3,7 @@
 
 import bench from "./bench.js"
 import chat from "./chat.js"
+import config from "./config.js"
 import constellation from "./constellation.js"
 import data from "./data.js"
 import drive from "./drive.js"
@@ -50,4 +51,5 @@ export const commands = [
     remove,
     where,
     doctor,
+    config,
 ]

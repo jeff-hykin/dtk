@@ -1,6 +1,6 @@
 // Runs the checkers on one PR into the structured output, and keeps the per-PR records (addressed flags, list review).
 import $ from "jsr:@david/dax@0.42.0"
-import { checks } from "./checks.js"
+import { loadChecks } from "./checks.js"
 import { loadPr, parsePrRef, prDirOf } from "./context.js"
 import { toolWorks } from "./tools.js"
 
@@ -114,6 +114,8 @@ export async function runChecks(ref, { only = null } = {}) {
         output.errors.push({ check: "load", message: String(error?.message ?? error) })
         return output
     }
+    const { checks, errors: loadErrors } = await loadChecks()
+    output.errors.push(...loadErrors.map((message) => ({ check: "config", message })))
     const addressed = readJson(addressedPath(pr.dir), {})
     const skills = new Set()
     const rules = []

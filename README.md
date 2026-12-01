@@ -299,7 +299,8 @@ blueprint graphs, flags marked addressed, and its exception list with the review
 (`--exception-review pass|fail`).
 
 Checkers live one per file in `pr_check/checks/`, listed in `pr_check/checks.js`; the `pr_check_add_check` skill
-says how to add one.
+says how to add one. More can come from other folders through dtk's config, `~/.config/dtk/config.json`
+(`$DTK_CONFIG`; `dtk config` shows it): `{"pr_check": {"checkers": ["~/my_checkers/"], "disabled": ["frame_names"]}}`.
 
 ### Claude Code skills
 

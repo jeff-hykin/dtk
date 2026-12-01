@@ -1,6 +1,6 @@
 import { Command } from "jsr:@cliffy/command@1.0.0-rc.7"
 import { DtkError } from "../errors.js"
-import { checks } from "../pr_check/checks.js"
+import { loadChecks } from "../pr_check/checks.js"
 import { address, recordExceptionReview, runChecks, sections, unaddress } from "../pr_check/run.js"
 import { toolWorks, tools } from "../pr_check/tools.js"
 
@@ -28,8 +28,12 @@ export default new Command()
     .example("a false positive", "dtk pr_check 5613 --address constants-1a2b3c4d --reason \"0.25 is the sensor's datasheet value\"")
     .action(async (options, pr) => {
         if (options.list) {
+            const { checks, errors } = await loadChecks()
             for (const check of checks) {
-                console.log(`${check.id.padEnd(16)} ${check.title}${check.tools?.length ? `  [${check.tools.join(", ")}]` : ""}`)
+                console.log(`${check.id.padEnd(18)} ${check.title}${check.tools?.length ? `  [${check.tools.join(", ")}]` : ""}${check.source ? `  (${check.source})` : ""}`)
+            }
+            for (const error of errors) {
+                console.log(`ERROR ${error}`)
             }
             return
         }
