@@ -258,6 +258,21 @@ dtk graph <blueprints.py>   # render a file's DimOS Blueprints in the browser
 dtk gen_blue                # regenerate all_blueprints.py; only inside a dimos checkout
 ```
 
+### Claude Code skills
+
+```sh
+dtk skills                 # which are installed, and whether they're up to date
+dtk skills install         # install or update all of them into ~/.claude/skills
+```
+
+- `review_pr <branch or PR>`: reviews a PR against the dimos review standards, most costly misses first:
+  a verdict, then file:line fixes. Never posts to GitHub unless you say so.
+- `check_exceptions <branch or PR>`: writes or checks a PR's exception list (where it breaks the dimos
+  rules, and why). A wording audit, then a strict review against the diff that sends back every break
+  that could have been avoided.
+
+Each skill is one file, `skills/<name>/SKILL.md`; a new one also needs its name in `commands/skills.js`.
+
 ### Managing what is downloaded
 
 ```sh

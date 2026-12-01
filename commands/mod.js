@@ -13,6 +13,7 @@ import net from "./net.js"
 import genBlue from "./gen_blue.js"
 import python from "./python.js"
 import run from "./run.js"
+import skills from "./skills.js"
 import runIsolated from "./run_isolated.js"
 import list from "./list.js"
 import remove from "./remove.js"
@@ -39,6 +40,7 @@ export const commands = [
     websdk,
     frontend,
     drive,
+    skills,
     list,
     update,
     remove,
