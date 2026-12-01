@@ -41,7 +41,8 @@ export default {
             }
             for (const [line, text] of file.added) {
                 const at = { file: file.path, line, text: text.trim().slice(0, 100) }
-                if (file.path.endsWith(".py") && /^\s*print\(/.test(text)) {
+                const rustPrint = file.path.endsWith(".rs") && /\b(println|eprintln|print|eprint|dbg)!\(/.test(text) && !/(^|\/)(main\.rs|bin\/|examples\/)/.test(file.path)
+                if ((file.path.endsWith(".py") && /^\s*print\(/.test(text)) || rustPrint) {
                     prints.push(at)
                 }
                 if (/os\.environ|os\.getenv|Deno\.env\.get|process\.env|std::env::var/.test(text)) {
@@ -53,7 +54,7 @@ export default {
             }
         }
         const flags = [
-            ...prints.map((at) => ({ key: `print:${at.file}:${at.text}`, file: at.file, line: at.line, message: `print() at ${at.file}:${at.line}: use the logger` })),
+            ...prints.map((at) => ({ key: `print:${at.file}:${at.text}`, file: at.file, line: at.line, message: `print at ${at.file}:${at.line}: use the logger` })),
             ...envReads.map((at) => ({ key: `env:${at.file}:${at.text}`, file: at.file, line: at.line, message: `environment variable read at ${at.file}:${at.line} \`${at.text}\`: take it through config instead` })),
             ...bigFiles.map((at) => ({ key: `big:${at.file}`, file: at.file, message: `${at.file} is ${(at.bytes / 1e6).toFixed(1)} MB: should it be in git (LFS, or fetched)?` })),
         ]

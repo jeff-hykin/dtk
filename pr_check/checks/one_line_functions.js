@@ -1,4 +1,4 @@
-// Functions the PR adds whose whole body is one statement: usually a wrapper that only forwards, which reviewers ask to inline.
+// Python functions the PR adds whose whole body is one statement (a forwarding wrapper reviewers ask to inline); Rust one-liners are fine.
 import { isTest } from "../context.js"
 import { ancestor, baseNames, findAll, kids, lineOf, nameOf, parsePython } from "../python_ast.js"
 

@@ -20,6 +20,10 @@ export default {
                 if (match) {
                     silenced.push({ file: file.path, line, kind: match[0].replace(/\s+/g, " "), text: text.trim().slice(0, 100) })
                 }
+                // Rust: a Result thrown away
+                if (file.path.endsWith(".rs") && (/^\s*let _\s*=/.test(text) || /\.ok\(\);\s*$/.test(text))) {
+                    silenced.push({ file: file.path, line, kind: /let _/.test(text) ? "let _ =" : ".ok();", text: text.trim().slice(0, 100) })
+                }
             }
             if (!file.path.endsWith(".py") || !file.added.size) {
                 continue
@@ -53,7 +57,9 @@ export default {
                     key: `silenced:${each.file}:${each.text}`,
                     file: each.file,
                     line: each.line,
-                    message: `\`${each.kind}\` added at ${each.file}:${each.line}: fix what it hides instead of silencing it`,
+                    message: /let _|\.ok\(\)/.test(each.kind)
+                        ? `\`${each.text}\` at ${each.file}:${each.line} throws away a Result: handle or log the error (or say on the exception list why it can't fail meaningfully)`
+                        : `\`${each.kind}\` added at ${each.file}:${each.line}: fix what it hides instead of silencing it`,
                 })),
             ],
         }

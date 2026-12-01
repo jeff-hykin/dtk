@@ -1,6 +1,7 @@
 // Tests the PR adds or edits, and their clock-dependent parts: sleeps, timeouts, polling, timing numbers not in constants.
 import { isTest, touchedLines } from "../context.js"
 import { ancestor, calleeName, endLineOf, findAll, importedNames, kids, lineOf, nameOf, parsePython, topLevelAssignments } from "../python_ast.js"
+import { isRustTestFunction, parseRust, rustCallee, rustName } from "../rust_ast.js"
 
 const timingCalls = /^(sleep|wait|wait_for|wait_until|poll|poll_until|until|retry|join|result|get|monotonic|perf_counter|time)$/
 const timingKeyword = /timeout|interval|delay|deadline|period|poll|retries|retry|backoff|wait|_hz$|^hz$|rate|seconds|_s$|_ms$/i
@@ -31,6 +32,55 @@ function timingUses(fn) {
         }
     }
     return uses
+}
+
+const rustTiming = new Set(["sleep", "timeout", "recv_timeout", "wait_timeout", "from_millis", "from_secs", "from_secs_f32", "from_secs_f64", "from_micros", "from_nanos", "interval"])
+
+async function rustTests(pr, tests, flags) {
+    for (const file of pr.files) {
+        if (!file.path.endsWith(".rs") || file.status === "deleted") {
+            continue
+        }
+        const tree = await parseRust(file.path, pr.read(file.path))
+        const touched = touchedLines(file)
+        const fileConstants = new Map(findAll(tree.rootNode, ["const_item", "static_item"]).map((item) => [rustName(item), { line: lineOf(item), value: kids(item).at(-2)?.text ?? "" }]))
+        for (const fn of findAll(tree.rootNode, "function_item").filter(isRustTestFunction)) {
+            const start = lineOf(fn)
+            const end = endLineOf(fn)
+            if (![...touched].some((line) => line >= start && line <= end)) {
+                continue
+            }
+            const name = rustName(fn)
+            const timing = []
+            for (const call of findAll(fn, "call_expression").filter((each) => rustTiming.has(rustCallee(each)))) {
+                const args = kids(kids(call).find((child) => child.type === "arguments") ?? { children: [] })
+                const value = args.find((arg) => ["integer_literal", "float_literal", "identifier", "scoped_identifier"].includes(arg.type))
+                const use = { kind: `${rustCallee(call)}()`, line: lineOf(call), code: call.text.slice(0, 80) }
+                if (!value) {
+                    timing.push(use)
+                } else if (/_literal$/.test(value.type)) {
+                    timing.push({ ...use, source: "literal", number: value.text })
+                } else if (fileConstants.has(value.text)) {
+                    timing.push({ ...use, source: "this test file", number: fileConstants.get(value.text).value, definedAt: fileConstants.get(value.text).line })
+                } else {
+                    timing.push({ ...use, source: "expression" })
+                }
+            }
+            const magicNumbers = findAll(fn, ["integer_literal", "float_literal"])
+                .filter((number) => !trivialNumbers.has(number.text.replace(/_/g, "")) && !ancestor(number, "index_expression"))
+                .map((number) => ({ line: lineOf(number), number: number.text }))
+            tests.push({ file: file.path, name, line: start, added: touched.has(start), timing, magicNumbers })
+            for (const use of timing.filter((each) => each.source === "literal" || each.source === "this test file")) {
+                const where = use.source === "this test file" ? ` (set to ${use.number} at line ${use.definedAt}, not in a constants module)` : ""
+                flags.push({
+                    key: `${file.path}:${name}:${use.code}`,
+                    file: file.path,
+                    line: use.line,
+                    message: `${name} depends on the clock: \`${use.code}\`${where}. Wait on an event (a channel message, a task finishing) instead; if a timeout must stay, it goes on the exception list with why.`,
+                })
+            }
+        }
+    }
 }
 
 export default {
@@ -94,6 +144,7 @@ export default {
                 }
             }
         }
+        await rustTests(pr, tests, flags)
         const timed = tests.filter((test) => test.timing.length)
         return {
             data: {
