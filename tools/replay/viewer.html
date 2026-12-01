@@ -120,7 +120,7 @@ const TIPS = {
     st1: "Stage 1, uniqueness: is this scan distinctive enough to match at all? Looks only at the scan itself (how many scan-context cells it fills, whether its surfaces constrain every direction), before any candidate is considered.",
     st2: "Stage 2, connection discovery: which earlier keyframe might this be? Proposes candidates cheaply (scan-context descriptor search, or the nearest keyframe by position); nothing is verified yet.",
     st3: "Stage 3, connection fit quality: do the two clouds actually line up? ICP aligns the scan to the candidate's submap and scores the fit. Uses only the two clouds, not the pose graph.",
-    st4: "Stage 4, proportional confidence: is the fit convincing enough for how far it would move the map? Weighs the match's evidence (yank units) against a bar: its yank (bigger corrections need more proof), how many look-alike places exist, and the solver's recent record. A clear pass or fail decides on the single scan; in between, the match is extended one more scan at a time until it leaves the uncertainty range.",
+    st4: "Stage 4, the yank gate: is the fit convincing enough for how far it would move the map? Weighs the match's evidence (yank units) against a bar: its yank (bigger corrections need more proof), how many look-alike places exist, and the solver's recent record. A clear pass or fail decides on the single scan; in between, the match is extended one more scan at a time until it leaves the uncertainty range.",
     st5: "Stage 5, big-picture fit: do the closures agree with each other and the odometry? A batch pose-graph solve over every committed closure (GNC, then Huber) keeps the consistent set and votes the rest out; it is the only stage that moves the map.",
     o_lowocc: "low_occupancy (stage 1): the scan fills too few scan-context cells to be distinctive.",
     o_nocand: "no_candidate (stage 2): no scan-context match under the threshold and no keyframe within the position search radius.",
@@ -283,7 +283,7 @@ const STAGES = [
     ["found", "discovered", "#868e96", null],
     ["icp", "ICP rejected", "#f76707", ["icp_reject", "degeneracy_reject"]],
     ["uninformative", "uninformative", "#4c6ef5", ["uninformative"]],
-    ["confidence", "confidence rejected", "#ae3ec9", ["yank_confidence_reject"]],
+    ["confidence", "yank rejected", "#ae3ec9", ["yank_confidence_reject"]],
 ]
 class Recording {
     constructor(info) {
