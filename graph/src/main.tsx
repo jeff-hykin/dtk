@@ -1,5 +1,4 @@
-// `dtk graph`'s page: dimos-react's BlueprintGraph (what Desktop's Launcher draws) over the data dtk inlines in #graph-data,
-// plus the blueprint's wiring warnings and a module's calls, skills and RPCs on click.
+// `dtk graph`'s page: dimos-react's BlueprintGraph over #graph-data, plus wiring warnings and a module's calls on click.
 import { useState } from "react"
 import { createRoot } from "react-dom/client"
 import { Alert, AppProvider, Badge, memorySource, Panel, Row, Text } from "dimos-react"

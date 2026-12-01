@@ -5,9 +5,7 @@ import { runPython } from "../python.js"
 import { cacheDir, ensureDownloaded } from "../tool_store.js"
 import { dim } from "../style.js"
 
-// The blueprint is read by blueprint_graph.py (the same reading `dtk run` and
-// constellation use); the page in ../graph/ draws it with the data inlined, so
-// the one html file opens anywhere, offline included, except for its layout library.
+// The blueprint is read by blueprint_graph.py (like `dtk run`); the page is ../graph/index.html with the data inlined.
 
 async function blueprintGraph(name) {
     const tool = toolsByName["blueprint_graph"]

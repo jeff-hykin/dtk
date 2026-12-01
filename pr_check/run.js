@@ -1,5 +1,4 @@
-// Runs the checkers on one PR and assembles the structured output; also the per-PR records (addressed flags, the
-// exception list's review).
+// Runs the checkers on one PR into the structured output, and keeps the per-PR records (addressed flags, list review).
 import { checks } from "./checks.js"
 import { loadPr, parsePrRef, prDirOf } from "./context.js"
 import { toolWorks } from "./tools.js"

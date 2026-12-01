@@ -1,5 +1,4 @@
-// The agentless checkers, in the order they run. Add one: write pr_check/checks/<id>.js (see the pr_check_add_check
-// skill) and add it here; remove one by deleting its line.
+// The agentless checkers in run order; add one as pr_check/checks/<id>.js plus a line here (skill: pr_check_add_check).
 import github from "./checks/github.js"
 import prDescription from "./checks/pr_description.js"
 import linesChanged from "./checks/lines_changed.js"

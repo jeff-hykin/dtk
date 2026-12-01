@@ -1,5 +1,4 @@
-// Numbers written into non-test code that look like tuning values (timeouts, rates, thresholds, sizes) rather than
-// coming from config or constants.py. Config classes' field defaults are where such values belong, so they're skipped.
+// Tuning-looking numbers in added non-test code that aren't in config or constants.py (Config class defaults are fine).
 import { isLockfile, isTest } from "../context.js"
 import { ancestor, findAll, kids, lineOf, nameOf, parsePython } from "../python_ast.js"
 

@@ -1,5 +1,4 @@
-// Tests the PR adds or edits, and the clock-dependent parts of them: sleeps, timeouts, polling, and timing numbers
-// written into the test (or into the test file) instead of coming from a constants module.
+// Tests the PR adds or edits, and their clock-dependent parts: sleeps, timeouts, polling, timing numbers not in constants.
 import { isTest, touchedLines } from "../context.js"
 import { ancestor, calleeName, endLineOf, findAll, importedNames, kids, lineOf, nameOf, parsePython, topLevelAssignments } from "../python_ast.js"
 

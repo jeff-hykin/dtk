@@ -1,5 +1,4 @@
-// Blueprints the PR adds or changes, each one read at the PR head (as `dtk graph` reads it), drawn, and checked for wiring
-// mistakes: two writers on a topic, inputs nothing writes, likely misspellings, module references nothing provides.
+// Blueprints the PR adds or changes: read at the PR head, drawn, and checked for wiring mistakes the PR introduces.
 import $ from "jsr:@david/dax@0.42.0"
 import { isTest } from "../context.js"
 

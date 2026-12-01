@@ -1,5 +1,4 @@
-// Small things reviewers keep catching in added non-test code: print(), environment-variable reads, TODOs, new
-// dependencies, and big files.
+// print(), env-var reads, TODOs, new dependencies and big files in what the PR adds.
 import { isLockfile, isTest } from "../context.js"
 
 const manifests = /(^|\/)(pyproject\.toml|Cargo\.toml|package\.json|deno\.json|flake\.nix|requirements[^/]*\.txt)$/

@@ -1,5 +1,4 @@
-// The PR description: one sentence on WHY, then short Before/After bullets, nothing else (dimos's template headings and
-// the ticked CLA line are allowed).
+// The PR description: one sentence on WHY plus Before/After bullets (dimos's template headings and CLA line allowed).
 const allowedHeadings = /^##\s+(Why do we need this\?|What is this feature\?)\s*$/i
 
 export default {

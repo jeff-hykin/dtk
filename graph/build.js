@@ -1,6 +1,4 @@
-// Rebuilds graph/index.html (dtk graph's page template) from graph/src against a dimos-react checkout:
-//     deno run -A graph/build.js ~/repos/dimos-react
-// The page is dimos-react's BlueprintGraph bundled into one file, so dtk graph only has to inline the data.
+// Rebuilds graph/index.html from graph/src against a dimos-react checkout: deno run -A graph/build.js ~/repos/dimos-react
 import $ from "jsr:@david/dax@0.42.0"
 
 const reactRepo = $.path(Deno.args[0] ?? `${Deno.env.get("HOME")}/repos/dimos-react`).resolve()
