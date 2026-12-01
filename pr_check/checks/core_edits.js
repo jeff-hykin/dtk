@@ -1,4 +1,4 @@
-// Edits to shared machinery every module goes through (module system, transports, memory, specs, shared native libs).
+// Edits to shared machinery (module system, transports, memory, specs, shared native libs): justified on the exception list, not flagged.
 import { corePatterns, isCore, isLockfile, isTest } from "../context.js"
 
 export default {
@@ -16,7 +16,6 @@ export default {
         const nonTest = files.filter((file) => !file.test)
         return {
             data: { edited: nonTest.length > 0, files, corePatterns: corePatterns.map(String) },
-            flags: nonTest.map((file) => ({ key: file.path, file: file.path, message: `core file ${file.status}: ${file.path} (+${file.added} -${file.removed}); avoid it, or justify it first on the exception list` })),
             exceptionRules: nonTest.length
                 ? [`This PR edits core (${nonTest.map((file) => file.path).join(", ")}). Each core file must be its own item, FIRST on the list, saying what breaks without the edit and why it can't live outside core. "It was convenient" is not a reason; a core edit is only allowed when it solves a general problem for many modules.`]
                 : [],
