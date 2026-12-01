@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blueprint graph</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<script src="https://cdn.jsdelivr.net/npm/elkjs@0.9.3/lib/elk.bundled.js"></script>
+<style>
+:root {
+    --ground: #f6f7f9; --panel: #ffffff; --ink: #1d2330; --muted: #5d6678; --line: #c9cfd9; --soft: #e9ecf2;
+    --module: #ffffff; --module-edge: #3b5bdb; --topic: #eef1f6; --accent: #3b5bdb; --call: #9c36b5;
+    --warn: #c2410c; --warn-soft: #fff1e6; --bad: #c92a2a; --bad-soft: #ffe8e8;
+    --sans: "IBM Plex Sans", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --ground: #12151b; --panel: #1a1e26; --ink: #e4e7ee; --muted: #949db0; --line: #3a4150; --soft: #232935;
+        --module: #1e2430; --module-edge: #7b93f5; --topic: #232935; --accent: #7b93f5; --call: #d08ae6;
+        --warn: #f59f5b; --warn-soft: #33261a; --bad: #ff8787; --bad-soft: #3a1e1e; color-scheme: dark;
+    }
+}
+:root[data-theme="dark"] {
+    --ground: #12151b; --panel: #1a1e26; --ink: #e4e7ee; --muted: #949db0; --line: #3a4150; --soft: #232935;
+    --module: #1e2430; --module-edge: #7b93f5; --topic: #232935; --accent: #7b93f5; --call: #d08ae6;
+    --warn: #f59f5b; --warn-soft: #33261a; --bad: #ff8787; --bad-soft: #3a1e1e; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--ground); color: var(--ink); font: 14px/1.45 var(--sans); display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { font-size: 16px; margin: 0; font-family: var(--mono); font-weight: 500; }
+.counts { color: var(--muted); font-size: 13px; }
+.controls { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; }
+input[type=search] { font: 13px var(--sans); padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); color: var(--ink); width: 180px; }
+label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; color: var(--muted); }
+button { font: 13px var(--sans); padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); color: var(--ink); cursor: pointer; }
+#warnings { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); max-height: 30vh; overflow-y: auto; }
+#warnings:empty { display: none; }
+.warning { font-size: 12.5px; padding: 3px 9px; border-radius: 5px; background: var(--warn-soft); color: var(--warn); cursor: pointer; }
+.warning.bad { background: var(--bad-soft); color: var(--bad); }
+.stage { position: relative; overflow: hidden; }
+svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+svg.panning { cursor: grabbing; }
+.module rect { fill: var(--module); stroke: var(--module-edge); stroke-width: 1.5; }
+.module text.name { font: 600 13px var(--sans); fill: var(--ink); }
+.module text.sub { font: 11px var(--mono); fill: var(--muted); }
+.topic rect { fill: var(--topic); stroke: var(--line); }
+.topic.orphan-in rect { stroke: var(--bad); stroke-width: 1.5; fill: var(--bad-soft); }
+.topic.fight rect { stroke: var(--warn); stroke-width: 1.5; fill: var(--warn-soft); }
+.topic.unread { opacity: .55; }
+.topic text.name { font: 500 12px var(--mono); fill: var(--ink); }
+.topic text.sub { font: 10.5px var(--mono); fill: var(--muted); }
+.node { cursor: pointer; }
+.edge { fill: none; stroke: var(--line); stroke-width: 1.3; }
+.edge.call { stroke: var(--call); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.arrow { fill: var(--line); }
+.arrow.call { fill: var(--call); }
+.dim .node:not(.lit), .dim .edge:not(.lit), .dim .edge-label:not(.lit) { opacity: .12; }
+.edge.lit { stroke: var(--accent); stroke-width: 2; }
+.edge.call.lit { stroke: var(--call); }
+.node.picked rect { stroke-width: 3; }
+.edge-label { font: 10.5px var(--mono); fill: var(--call); }
+.hide-calls .call, .hide-unread .unread, .hide-unread .edge.to-unread { display: none; }
+aside { position: absolute; top: 12px; right: 12px; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; box-shadow: 0 6px 24px #0002; font-size: 13px; }
+aside[hidden] { display: none; }
+aside h2 { font-size: 15px; margin: 0 0 2px; font-family: var(--mono); font-weight: 500; overflow-wrap: anywhere; }
+aside h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 14px 0 4px; font-weight: 600; }
+aside .doc { color: var(--muted); margin: 4px 0 0; }
+aside ul { margin: 0; padding: 0; list-style: none; }
+aside li { font-family: var(--mono); font-size: 12px; padding: 2px 0; overflow-wrap: anywhere; }
+aside li .type { color: var(--muted); }
+aside a { color: var(--accent); }
+aside .close { position: absolute; top: 8px; right: 8px; border: none; background: none; font-size: 18px; color: var(--muted); }
+.jump { cursor: pointer; text-decoration: underline dotted; }
+#status { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+    <h1 id="title"></h1>
+    <span class="counts" id="counts"></span>
+    <div class="controls">
+        <input type="search" id="search" placeholder="Find a module or topic">
+        <label><input type="checkbox" id="showCalls" checked> calls</label>
+        <label><input type="checkbox" id="showUnread" checked> topics nobody reads</label>
+        <button id="fit">Fit</button>
+    </div>
+</header>
+<div id="warnings"></div>
+<div class="stage">
+    <svg id="svg"><defs>
+        <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="arrow" d="M0,0 L8,4 L0,8 z"/></marker>
+        <marker id="arrowCall" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="arrow call" d="M0,0 L8,4 L0,8 z"/></marker>
+    </defs><g id="viewport"></g></svg>
+    <div id="status">Laying out…</div>
+    <aside id="details" hidden></aside>
+</div>
+<script>
+const graph = /*GRAPH_DATA*/null
+
+const svgNs = "http://www.w3.org/2000/svg"
+const svg = document.getElementById("svg")
+const viewport = document.getElementById("viewport")
+const details = document.getElementById("details")
+
+function element(name, attributes = {}, parent = null) {
+    const node = document.createElementNS(svgNs, name)
+    for (const [key, value] of Object.entries(attributes)) {
+        node.setAttribute(key, value)
+    }
+    if (parent) {
+        parent.appendChild(node)
+    }
+    return node
+}
+
+function escapeHtml(text) {
+    return String(text).replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character])
+}
+
+const measureContext = document.createElement("canvas").getContext("2d")
+function textWidth(text, font) {
+    measureContext.font = font
+    return measureContext.measureText(text).width
+}
+
+// topic -> who writes it, who reads it, its type
+const topics = new Map()
+for (const edge of graph.edges) {
+    if (!topics.has(edge.topic)) {
+        topics.set(edge.topic, { name: edge.topic, type: edge.type, writers: [], readers: [] })
+    }
+    const topic = topics.get(edge.topic)
+    ;(edge.direction === "out" ? topic.writers : topic.readers).push(edge.module)
+}
+const modules = graph.modules
+const calls = (graph.refs ?? []).filter((ref) => ref.target && modules[ref.target])
+
+function moduleLabel(id) {
+    return modules[id]?.label ?? id
+}
+
+const warnings = []
+for (const topic of topics.values()) {
+    // tf is one shared tree that many modules add frames to
+    if (topic.writers.length > 1 && topic.type !== "TFMessage") {
+        warnings.push({ kind: "warn", text: `${topic.name}: written by ${topic.writers.length} modules (${topic.writers.map(moduleLabel).join(", ")})`, target: `topic:${topic.name}` })
+    }
+    if (topic.writers.length === 0 && !topic.name.startsWith("_")) {
+        warnings.push({ kind: "bad", text: `${topic.name}: read by ${topic.readers.map(moduleLabel).join(", ")}, nothing writes it`, target: `topic:${topic.name}` })
+    }
+}
+const looseOutputs = [...topics.values()].filter((topic) => topic.readers.length === 0 && !topic.name.startsWith("_"))
+const looseInputs = [...topics.values()].filter((topic) => topic.writers.length === 0 && !topic.name.startsWith("_"))
+for (const output of looseOutputs) {
+    for (const input of looseInputs) {
+        if (output.type === input.type) {
+            warnings.push({ kind: "warn", text: `misspelling? ${output.name} and ${input.name} are both ${output.type}, but only one end of each is wired`, target: `topic:${input.name}` })
+        }
+    }
+}
+for (const ref of graph.refs ?? []) {
+    if (ref.error) {
+        warnings.push({ kind: "bad", text: `${moduleLabel(ref.module)}.${ref.ref}: ${ref.error}`, target: `module:${ref.module}` })
+    } else if (!ref.target && !ref.outside && !ref.optional) {
+        warnings.push({ kind: "bad", text: `${moduleLabel(ref.module)}.${ref.ref} (${ref.spec}): nothing in the blueprint provides it`, target: `module:${ref.module}` })
+    }
+}
+
+document.title = `${graph.blueprint} graph`
+document.getElementById("title").textContent = graph.blueprint
+document.getElementById("counts").textContent = `${Object.keys(modules).length} modules · ${topics.size} topics · ${calls.length} calls`
+const warningsBox = document.getElementById("warnings")
+for (const warning of warnings) {
+    const chip = document.createElement("span")
+    chip.className = `warning ${warning.kind === "bad" ? "bad" : ""}`
+    chip.textContent = warning.text
+    chip.onclick = () => pick(warning.target, true)
+    warningsBox.appendChild(chip)
+}
+
+const moduleFont = "600 13px IBM Plex Sans, system-ui, sans-serif"
+const monoFont = "500 12px IBM Plex Mono, monospace"
+const subFont = "11px IBM Plex Mono, monospace"
+
+function moduleSubtitle(module) {
+    const parts = []
+    if (module.rpcs?.length) {
+        parts.push(`${module.rpcs.length} rpc`)
+    }
+    if (module.skills?.length) {
+        parts.push(`${module.skills.length} skill${module.skills.length === 1 ? "" : "s"}`)
+    }
+    return parts.join(" · ")
+}
+
+const elkNodes = []
+const elkEdges = []
+for (const [id, module] of Object.entries(modules)) {
+    const width = Math.max(textWidth(module.label, moduleFont), textWidth(moduleSubtitle(module), subFont)) + 28
+    elkNodes.push({ id: `module:${id}`, width, height: moduleSubtitle(module) ? 46 : 34 })
+}
+for (const topic of topics.values()) {
+    const width = Math.max(textWidth(topic.name, monoFont), textWidth(topic.type, subFont)) + 22
+    elkNodes.push({ id: `topic:${topic.name}`, width, height: 38 })
+    for (const writer of topic.writers) {
+        elkEdges.push({ id: `w:${writer}:${topic.name}`, sources: [`module:${writer}`], targets: [`topic:${topic.name}`] })
+    }
+    for (const reader of topic.readers) {
+        elkEdges.push({ id: `r:${topic.name}:${reader}`, sources: [`topic:${topic.name}`], targets: [`module:${reader}`] })
+    }
+}
+calls.forEach((ref, index) => {
+    elkEdges.push({
+        id: `c:${index}`, sources: [`module:${ref.module}`], targets: [`module:${ref.target}`],
+        labels: [{ text: ref.ref, width: textWidth(ref.ref, subFont) + 4, height: 14 }],
+    })
+})
+
+const nodeElements = new Map()
+const edgeElements = []
+let layoutBox = { width: 1, height: 1 }
+
+function draw(layout) {
+    layoutBox = layout
+    const edgeLayer = element("g", {}, viewport)
+    const nodeLayer = element("g", {}, viewport)
+    for (const edge of layout.edges) {
+        const isCall = edge.id.startsWith("c:")
+        const points = edge.sections.flatMap((section) => [section.startPoint, ...(section.bendPoints ?? []), section.endPoint])
+        const path = element("path", {
+            d: points.map((point, index) => `${index ? "L" : "M"}${point.x},${point.y}`).join(" "),
+            class: `edge ${isCall ? "call" : ""}`,
+            "marker-end": `url(#${isCall ? "arrowCall" : "arrow"})`,
+        }, edgeLayer)
+        const ends = [edge.sources[0], edge.targets[0]]
+        if (topicOf(ends[1])?.readers.length === 0) {
+            path.classList.add("to-unread")
+        }
+        edgeElements.push({ path, ends, label: null })
+        for (const label of edge.labels ?? []) {
+            const text = element("text", { x: label.x, y: label.y + 11, class: "edge-label call" }, edgeLayer)
+            text.textContent = label.text
+            edgeElements.at(-1).label = text
+        }
+    }
+    for (const node of layout.children) {
+        const [kind, name] = splitId(node.id)
+        const group = element("g", { class: `node ${kind}`, transform: `translate(${node.x},${node.y})` }, nodeLayer)
+        element("rect", { width: node.width, height: node.height, rx: kind === "topic" ? 19 : 7 }, group)
+        if (kind === "module") {
+            const module = modules[name]
+            const subtitle = moduleSubtitle(module)
+            const title = element("text", { x: 14, y: subtitle ? 20 : 22, class: "name" }, group)
+            title.textContent = module.label
+            if (subtitle) {
+                const sub = element("text", { x: 14, y: 36, class: "sub" }, group)
+                sub.textContent = subtitle
+            }
+        } else {
+            const topic = topics.get(name)
+            if (topic.writers.length === 0 && !name.startsWith("_")) {
+                group.classList.add("orphan-in")
+            }
+            if (topic.writers.length > 1 && topic.type !== "TFMessage") {
+                group.classList.add("fight")
+            }
+            if (topic.readers.length === 0) {
+                group.classList.add("unread")
+            }
+            const title = element("text", { x: 11, y: 16, class: "name" }, group)
+            title.textContent = name
+            const sub = element("text", { x: 11, y: 30, class: "sub" }, group)
+            sub.textContent = topic.type
+        }
+        group.addEventListener("mouseenter", () => highlight(node.id))
+        group.addEventListener("mouseleave", () => highlight(picked))
+        nodeElements.set(node.id, group)
+    }
+}
+
+function splitId(id) {
+    const at = id.indexOf(":")
+    return [id.slice(0, at), id.slice(at + 1)]
+}
+
+function topicOf(id) {
+    const [kind, name] = splitId(id)
+    return kind === "topic" ? topics.get(name) : null
+}
+
+function highlight(id) {
+    viewport.classList.toggle("dim", Boolean(id))
+    for (const node of nodeElements.values()) {
+        node.classList.remove("lit")
+    }
+    for (const edge of edgeElements) {
+        edge.path.classList.remove("lit")
+        edge.label?.classList.remove("lit")
+    }
+    if (!id) {
+        return
+    }
+    nodeElements.get(id)?.classList.add("lit")
+    for (const edge of edgeElements) {
+        if (edge.ends.includes(id)) {
+            edge.path.classList.add("lit")
+            edge.label?.classList.add("lit")
+            for (const end of edge.ends) {
+                nodeElements.get(end)?.classList.add("lit")
+            }
+        }
+    }
+}
+
+let picked = null
+function pick(id, center) {
+    nodeElements.get(picked)?.classList.remove("picked")
+    picked = id
+    if (!id) {
+        details.hidden = true
+        highlight(null)
+        return
+    }
+    nodeElements.get(id)?.classList.add("picked")
+    highlight(id)
+    showDetails(id)
+    if (center) {
+        centerOn(id)
+    }
+}
+
+function jumpLink(id, text) {
+    return `<span class="jump" data-id="${escapeHtml(id)}">${escapeHtml(text)}</span>`
+}
+
+function streamList(streams) {
+    if (!streams.length) {
+        return ""
+    }
+    return `<ul>${streams.map((stream) => {
+        const wire = stream.wire ?? stream.name
+        const renamed = stream.wire ? ` → ${escapeHtml(stream.wire)}` : ""
+        return `<li>${jumpLink(`topic:${wire}`, stream.name)}${renamed} <span class="type">${escapeHtml(stream.type)}</span></li>`
+    }).join("")}</ul>`
+}
+
+function showDetails(id) {
+    const [kind, name] = splitId(id)
+    let html = `<button class="close" title="Close">×</button>`
+    if (kind === "module") {
+        const module = modules[name]
+        html += `<h2>${escapeHtml(module.label)}</h2>`
+        if (module.id !== module.label) {
+            html += `<div class="counts">instance ${escapeHtml(module.id)}</div>`
+        }
+        if (module.doc) {
+            html += `<p class="doc">${escapeHtml(module.doc)}</p>`
+        }
+        if (module.file) {
+            html += `<p><a href="vscode://file/${encodeURI(module.file)}:${module.line}">${escapeHtml(module.file.split("/").slice(-3).join("/"))}:${module.line}</a></p>`
+        }
+        if (module.inputs.length) {
+            html += `<h3>Inputs</h3>${streamList(module.inputs)}`
+        }
+        if (module.outputs.length) {
+            html += `<h3>Outputs</h3>${streamList(module.outputs)}`
+        }
+        const outgoing = (graph.refs ?? []).filter((ref) => ref.module === name)
+        if (outgoing.length) {
+            html += `<h3>Calls</h3><ul>${outgoing.map((ref) => {
+                const where = ref.target ? jumpLink(`module:${ref.target}`, moduleLabel(ref.target)) : escapeHtml(ref.outside ?? ref.error ?? "nothing provides it")
+                return `<li>${escapeHtml(ref.ref)} <span class="type">${escapeHtml(ref.spec)}</span> → ${where}</li>`
+            }).join("")}</ul>`
+        }
+        const incoming = calls.filter((ref) => ref.target === name)
+        if (incoming.length) {
+            html += `<h3>Called by</h3><ul>${incoming.map((ref) => `<li>${jumpLink(`module:${ref.module}`, moduleLabel(ref.module))}.${escapeHtml(ref.ref)}</li>`).join("")}</ul>`
+        }
+        if (module.skills?.length) {
+            html += `<h3>Skills</h3><ul>${module.skills.map((skill) => `<li>${escapeHtml(skill)}</li>`).join("")}</ul>`
+        }
+        const plainRpcs = (module.rpcs ?? []).filter((rpc) => !module.skills?.includes(rpc))
+        if (plainRpcs.length) {
+            html += `<h3>RPCs</h3><ul>${plainRpcs.map((rpc) => `<li>${escapeHtml(rpc)}</li>`).join("")}</ul>`
+        }
+        const config = Object.entries(module.config ?? {}).filter(([key]) => key !== "instance_name")
+        if (config.length) {
+            html += `<h3>Set in the blueprint</h3><ul>${config.map(([key, value]) => `<li>${escapeHtml(key)} = <span class="type">${escapeHtml(value)}</span></li>`).join("")}</ul>`
+        }
+    } else {
+        const topic = topics.get(name)
+        html += `<h2>${escapeHtml(name)}</h2><div class="counts">${escapeHtml(topic.type)}</div>`
+        html += `<h3>Written by</h3>${topic.writers.length ? `<ul>${topic.writers.map((writer) => `<li>${jumpLink(`module:${writer}`, moduleLabel(writer))}</li>`).join("")}</ul>` : `<p class="doc">nothing</p>`}`
+        html += `<h3>Read by</h3>${topic.readers.length ? `<ul>${topic.readers.map((reader) => `<li>${jumpLink(`module:${reader}`, moduleLabel(reader))}</li>`).join("")}</ul>` : `<p class="doc">nothing</p>`}`
+    }
+    details.innerHTML = html
+    details.hidden = false
+    details.querySelector(".close").onclick = () => pick(null)
+    for (const link of details.querySelectorAll(".jump")) {
+        link.onclick = () => pick(link.dataset.id, true)
+    }
+}
+
+// pan and zoom
+let view = { x: 0, y: 0, scale: 1 }
+function applyView() {
+    viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.scale})`)
+}
+function fit() {
+    const box = svg.getBoundingClientRect()
+    const scale = Math.min(box.width / (layoutBox.width + 40), box.height / (layoutBox.height + 40), 1.5)
+    view = { scale, x: (box.width - layoutBox.width * scale) / 2, y: (box.height - layoutBox.height * scale) / 2 }
+    applyView()
+}
+function centerOn(id) {
+    const node = layoutBox.children?.find((child) => child.id === id)
+    if (!node) {
+        return
+    }
+    const box = svg.getBoundingClientRect()
+    view.scale = Math.max(view.scale, 0.9)
+    view.x = box.width / 2 - (node.x + node.width / 2) * view.scale
+    view.y = box.height / 2 - (node.y + node.height / 2) * view.scale
+    applyView()
+}
+let drag = null
+svg.addEventListener("pointerdown", (event) => {
+    drag = { x: event.clientX, y: event.clientY, viewX: view.x, viewY: view.y, moved: false }
+    svg.setPointerCapture(event.pointerId)
+})
+svg.addEventListener("pointermove", (event) => {
+    if (!drag) {
+        return
+    }
+    const dx = event.clientX - drag.x
+    const dy = event.clientY - drag.y
+    if (Math.abs(dx) + Math.abs(dy) > 3) {
+        drag.moved = true
+        svg.classList.add("panning")
+    }
+    view.x = drag.viewX + dx
+    view.y = drag.viewY + dy
+    applyView()
+})
+svg.addEventListener("pointerup", (event) => {
+    const wasClick = drag && !drag.moved
+    drag = null
+    svg.classList.remove("panning")
+    if (wasClick) {
+        const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest(".node")
+        if (hit) {
+            const id = [...nodeElements].find(([, group]) => group === hit)?.[0]
+            pick(id, false)
+        } else {
+            pick(null)
+        }
+    }
+})
+svg.addEventListener("wheel", (event) => {
+    event.preventDefault()
+    const box = svg.getBoundingClientRect()
+    const factor = Math.exp(-event.deltaY * 0.0015)
+    const scale = Math.min(4, Math.max(0.1, view.scale * factor))
+    const pointX = event.clientX - box.left
+    const pointY = event.clientY - box.top
+    view.x = pointX - (pointX - view.x) * (scale / view.scale)
+    view.y = pointY - (pointY - view.y) * (scale / view.scale)
+    view.scale = scale
+    applyView()
+}, { passive: false })
+document.getElementById("fit").onclick = fit
+document.getElementById("showCalls").onchange = (event) => viewport.classList.toggle("hide-calls", !event.target.checked)
+document.getElementById("showUnread").onchange = (event) => viewport.classList.toggle("hide-unread", !event.target.checked)
+document.getElementById("search").addEventListener("input", (event) => {
+    const query = event.target.value.trim().toLowerCase()
+    if (!query) {
+        highlight(picked)
+        return
+    }
+    viewport.classList.add("dim")
+    for (const [id, group] of nodeElements) {
+        const [kind, name] = splitId(id)
+        const text = kind === "module" ? `${modules[name].label} ${name}` : `${name} ${topics.get(name).type}`
+        group.classList.toggle("lit", text.toLowerCase().includes(query))
+    }
+    for (const edge of edgeElements) {
+        edge.path.classList.remove("lit")
+    }
+})
+document.getElementById("search").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+        const first = [...nodeElements].find(([, group]) => group.classList.contains("lit"))
+        if (first) {
+            pick(first[0], true)
+        }
+    }
+})
+
+new ELK().layout({
+    id: "root",
+    layoutOptions: {
+        "elk.algorithm": "layered",
+        "elk.direction": "RIGHT",
+        "elk.edgeRouting": "ORTHOGONAL",
+        "elk.layered.spacing.nodeNodeBetweenLayers": "60",
+        "elk.spacing.nodeNode": "18",
+        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+        "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+    },
+    children: elkNodes,
+    edges: elkEdges,
+}).then((layout) => {
+    document.getElementById("status").remove()
+    draw(layout)
+    fit()
+}).catch((error) => {
+    document.getElementById("status").textContent = `Layout failed: ${error.message}`
+})
+</script>
+</body>
+</html>

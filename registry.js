@@ -269,13 +269,6 @@ export const tools = [
         needsDimosModule: "dimos/constants.py",
     },
     {
-        name: "graph",
-        kind: "python",
-        description: "Render the DimOS Blueprints in a python file as a diagram in the browser",
-        entry: "tools/graph.py",
-        needsDimosModule: "dimos/core/coordination/blueprints.py",
-    },
-    {
         name: "spy",
         kind: "binary",
         description: "Passively sniff LCM and zenoh traffic, as newline-delimited json",

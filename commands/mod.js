@@ -11,6 +11,7 @@ import fk from "./fk.js"
 import log from "./log.js"
 import net from "./net.js"
 import genBlue from "./gen_blue.js"
+import graph from "./graph.js"
 import python from "./python.js"
 import run from "./run.js"
 import runIsolated from "./run_isolated.js"
@@ -31,6 +32,7 @@ export const commands = [
     constellation,
     python,
     genBlue,
+    graph,
     fk,
     log,
     net,

@@ -45,7 +45,7 @@ Everything after the tool name is handed to the tool untouched.
 | `g1_cmd` | Drive a Unitree G1's loco service over DDS: damp, stiffen, self-balance, get up |
 
 `dtk list` has the full set — `db_cp`, `db_delete`, `db_rename`, `db_tree`, `db_to_rrd`,
-`tf_check`, `mcap_edit`, `mcap_check` and `graph` are there too.
+`tf_check`, `mcap_edit` and `mcap_check` are there too.
 
 The deno and python tools are fetched from this repo; `web_ctrl`, `lite_record` and `icp_stitch`
 are precompiled binaries pulled from their own repo's latest release, for `x86_64-linux`,
@@ -254,9 +254,22 @@ The project is found by walking up from the script, then from the working direct
 dtk finds the checkout that has it — so `db_to_mcap` works without `DIMOS_REPO` set by hand.
 
 ```sh
-dtk graph <blueprints.py>   # render a file's DimOS Blueprints in the browser
 dtk gen_blue                # regenerate all_blueprints.py; only inside a dimos checkout
 ```
+
+### Drawing a blueprint
+
+```sh
+dtk graph unitree-go2-agentic        # writes ~/.cache/dtk/graph/<blueprint>.html and opens it
+dtk graph <blueprint> -o graph.html  # somewhere else; --no-open, --json for the raw data
+```
+
+One self-contained page: every module, every topic (with its type) between them, and dashed
+"calls" lines for the module references (`Spec` fields) the way the coordinator resolves them.
+Across the top it lists topics two modules write (tf aside), inputs nothing writes, likely
+misspellings, and references nothing provides. Click a module for its streams, calls, skills,
+RPCs, what the blueprint sets on it, and a link to its source; click a topic for who writes and
+reads it.
 
 ### Managing what is downloaded
 

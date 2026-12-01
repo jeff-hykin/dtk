@@ -202,8 +202,8 @@ Also in `~/Commands` and not yet asked for: `mcap_recover`, `rrd_summary`, `rrd_
       tool carries a shebang any more. `mcap_depth_viewable` and `replay_map` still do, and are
       not registered yet.
 - [x] `dimos_graph` imported `dimos.core.blueprints`, which moved to
-      `dimos.core.coordination.blueprints` — it could not have run. Fixed in dtk's copy (`dtk
-      graph`); `~/Commands/dimos_graph.py` still has the stale import.
+      `dimos.core.coordination.blueprints` — it could not have run. `dtk graph` is now a rewrite
+      that draws one blueprint by name; `~/Commands/dimos_graph.py` still has the stale import.
 - [x] `heatmap` died on `spot_small_loop.db` with an LCM fingerprint mismatch. Root cause was not
       a message version at all: that recording's cloud stream is stored as `lz4+lcm` and heatmap
       was decoding the compressed bytes. It now reads each stream's `codec_id`. The same recording

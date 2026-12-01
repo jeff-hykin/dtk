@@ -13,7 +13,9 @@ decides the topic a stream rides on.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
+import re
 import sys
 
 
@@ -33,6 +35,67 @@ def type_name(value) -> str:
     return getattr(value, "__name__", None) or str(value)
 
 
+def source_of(module_class) -> dict:
+    try:
+        return {
+            "file": inspect.getsourcefile(module_class),
+            "line": inspect.getsourcelines(module_class)[1],
+        }
+    except (TypeError, OSError):
+        return {}
+
+
+def short(value) -> str:
+    text = re.sub(r" at 0x[0-9a-f]+", "", getattr(value, "__name__", None) or repr(value))
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def methods_marked(module_class, marker: str) -> list[str]:
+    """The module's own marked methods, leaving out the ones every module inherits."""
+    try:
+        from dimos.core.module import Module
+        inherited = set(dir(Module))
+    except ImportError:
+        inherited = set()
+    return sorted(
+        name for name in dir(module_class)
+        if not name.startswith("_") and name not in inherited
+        and getattr(getattr(module_class, name, None), marker, False)
+    )
+
+
+def resolved_refs(blueprint) -> list[dict]:
+    """Which module each module's Spec/module reference lands on, the way the coordinator resolves it."""
+    try:
+        from dimos.core.coordination.module_coordinator import _resolve_single_ref
+    except ImportError:
+        return []
+    remapping = getattr(blueprint, "remapping_map", {}) or {}
+    disabled = set(getattr(blueprint, "disabled_modules_tuple", ()))
+    refs = []
+    for atom in getattr(blueprint, "active_blueprints", ()):
+        for module_ref in getattr(atom, "module_refs", ()):
+            spec = remapping.get((atom.name, module_ref.name), module_ref.spec)
+            entry = {
+                "module": atom.name,
+                "ref": module_ref.name,
+                "spec": short(module_ref.spec),
+                "optional": bool(getattr(module_ref, "optional", False)),
+            }
+            try:
+                target = _resolve_single_ref(atom, module_ref, spec, blueprint, disabled)
+            except Exception as error:
+                entry["error"] = str(error).split("\n")[0]
+                refs.append(entry)
+                continue
+            if isinstance(target, str):
+                entry["target"] = target
+            elif target is not None:
+                entry["outside"] = short(target)
+            refs.append(entry)
+    return refs
+
+
 def build(blueprint, name: str) -> dict:
     modules: dict[str, dict] = {}
     edges: list[dict] = []
@@ -50,8 +113,10 @@ def build(blueprint, name: str) -> dict:
             "doc": (getattr(module_class, "__doc__", "") or "").strip().split("\n")[0],
             "inputs": [],
             "outputs": [],
-            "rpcs": [],
-            "skills": [],
+            "rpcs": methods_marked(module_class, "__rpc__"),
+            "skills": methods_marked(module_class, "__skill__"),
+            "config": {key: short(value) for key, value in (getattr(atom, "kwargs", {}) or {}).items()},
+            **source_of(module_class),
         }
         for stream in getattr(atom, "streams", ()):
             topic = remapping.get((module_id, stream.name), stream.name)
@@ -79,7 +144,15 @@ def build(blueprint, name: str) -> dict:
                 })
         modules[module_id] = entry
 
-    return {"blueprint": name, "modules": modules, "edges": edges}
+    overrides = getattr(blueprint, "global_config_overrides", {}) or {}
+    return {
+        "blueprint": name,
+        "modules": modules,
+        "edges": edges,
+        "refs": resolved_refs(blueprint),
+        "global_config": {key: short(value) for key, value in overrides.items()},
+        "disabled": [short(each) for each in getattr(blueprint, "disabled_modules_tuple", ())],
+    }
 
 
 def main() -> None:
