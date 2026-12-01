@@ -255,6 +255,14 @@ export const tools = [
         needsDimosModule: "dimos/core/transport_factory.py",
     },
     {
+        name: "mod_info",
+        kind: "python",
+        description: "A dimos module's streams, rpcs, child processes and file I/O (from source), and a scan for streams that won't connect",
+        entry: "tools/mod_info.py",
+        // it only parses the source (stdlib ast); this just picks the checkout's python
+        needsDimosModule: "dimos/core/module.py",
+    },
+    {
         name: "blueprint_graph",
         kind: "python",
         description: "Print a blueprint's module/topic graph as json",

@@ -42,6 +42,7 @@ Everything after the tool name is handed to the tool untouched.
 | `web_ctrl` | Web control panel and live viewer for a robot over zenoh |
 | `lite_record` | Handheld multi-sensor mcap recorder for RealSense, Orbbec and Livox Mid-360 |
 | `icp_stitch` | Offline loop-closure post-processing: tag PGO + ICP stitching |
+| `mod_info` | A dimos module's streams, rpcs, child processes and file I/O from its source, and a scan of a blueprint file for streams that won't connect |
 | `g1_cmd` | Drive a Unitree G1's loco service over DDS: damp, stiffen, self-balance, get up |
 
 `dtk list` has the full set — `db_cp`, `db_delete`, `db_rename`, `db_tree`, `db_to_rrd`,
@@ -270,6 +271,9 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 - `check_exceptions <branch or PR>`: writes or checks a PR's exception list (where it breaks the dimos
   rules, and why). A wording audit, then a strict review against the diff that sends back every break
   that could have been avoided.
+
+- `mod_info <module>`: runs `dtk mod_info` and explains what it found (type mismatches, inputs nothing
+  writes).
 
 Each skill is one file, `skills/<name>/SKILL.md`; a new one also needs its name in `commands/skills.js`.
 
