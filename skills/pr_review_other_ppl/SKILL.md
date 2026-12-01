@@ -1,9 +1,9 @@
 ---
-name: review_pr
-description: Review a pull request (anyone's, usually dimos) against the dimos review standards, most costly misses first. Starts from `dtk pr_check`'s findings and adds the judgment calls a script can't make. Use for "review PR X", "/review_pr <branch or number>", "what would get flagged on this PR", or review comments on someone's PR.
+name: pr_review_other_ppl
+description: Review a pull request (anyone's, usually dimos) against the dimos review standards, most costly misses first. Starts from `dtk pr_check`'s findings and adds the judgment calls a script can't make. Use for "review PR X", "/pr_review_other_ppl <branch or number>", "what would get flagged on this PR", or review comments on someone's PR.
 ---
 
-# review_pr
+# pr_review_other_ppl
 
 Checks a PR for what dimos reviews keep asking for. The checklist comes from about 6,000 past review fix
 requests, sorted by how much reviewer time each kind cost. `dtk pr_check` finds the mechanical ones; this review
@@ -11,7 +11,7 @@ confirms those and does the judgment calls. The aim is that no reviewer has to t
 
 ## Steps
 
-1. Run `dtk pr_check <pr url or number>` (load the pr_check skill for its output). It prints JSON and keeps a
+1. Run `dtk pr_check <pr url or number>` (the pr_review_self skill explains its output). It prints JSON and keeps a
    checkout of the PR head at `summary.checkout`. Refer to the PR by its branch (`summary.branch`), never a bare
    number.
 2. Take its findings as the starting point; don't redo them by hand:

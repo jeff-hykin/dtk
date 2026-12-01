@@ -1,9 +1,9 @@
 ---
-name: pr_check
-description: Run dtk's agentless PR checks (CI, greptile, core edits, modules, blueprint wiring, test timing, hardcoded constants, dead code, PR description, exception-list status) and act on the structured output. Use for "/pr_check <pr>", "check this PR", "what does this PR still need", or when a guard hands you pr_check output.
+name: pr_review_self
+description: Fix your OWN PR until it's clean, driven by dtk's agentless PR checks (CI, greptile, core edits, modules, blueprint wiring, test timing, hardcoded constants, dead code, PR description, exception-list status) and act on the structured output. Use for "/pr_review_self <pr>", "what does my PR still need", or when the PR guard hands you pr_check output.
 ---
 
-# pr_check
+# pr_review_self
 
 `dtk pr_check <pr url | number>` prints JSON. Everything about the PR is kept in `/tmp/dimos/prs/<number>/`
 (`$DIMOS_PR_DIR` changes the root): a checkout of the head (`head/`), the last output (`output.json`), blueprint
@@ -18,6 +18,8 @@ graphs (`graphs/`), addressed flags, and the exception list.
 - `messages`: flags to act on, each with an `id`, `file:line` and what to do.
 - `exception_list`: its `path`, `state` (missing / unreviewed / stale / passed / failed), and `rulesPath`, this PR's
   extra rules for whoever reviews the list.
+- Some results come from background jobs (Rust dead code via `cargo check`): `context` says it's running and
+  names the file it writes (`rust_dead_code.json`); rerun the one checker once that file says "done".
 - `checks`: each checker's own data (lines changed, tests and their timing, blueprint graph html + markdown, ...).
 - `errors`: checkers that failed to run. The rest still ran.
 

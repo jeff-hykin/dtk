@@ -3,7 +3,7 @@ import { DtkError } from "../errors.js"
 import { dim } from "../style.js"
 
 // Claude Code skills shipped in ../skills/<name>/SKILL.md
-const skillNames = ["review_pr", "check_exceptions", "mod_info", "pr_check", "pr_check_add_check", "dimos_messages"]
+const skillNames = ["pr_review_self", "pr_review_other_ppl", "check_exceptions", "mod_info", "pr_check_add_check", "dimos_messages"]
 
 const skillsDir = `${Deno.env.get("HOME")}/.claude/skills`
 
@@ -45,7 +45,7 @@ const install = new Command()
 
 export default new Command()
     .name("skills")
-    .description("Claude Code skills for dimos work (review_pr, check_exceptions, mod_info, pr_check, pr_check_add_check, dimos_messages)")
+    .description("Claude Code skills for dimos work (pr_review_self, pr_review_other_ppl, check_exceptions, mod_info, pr_check_add_check, dimos_messages)")
     .action(async () => {
         for (const name of skillNames) {
             const before = installedText(name)

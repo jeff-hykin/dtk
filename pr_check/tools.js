@@ -6,6 +6,7 @@ export const tools = {
     git: { help: ["git", "--help"], why: "fetching the PR and diffing it against its base" },
     uvx: { help: ["uvx", "--help"], why: "running vulture (dead code) without installing it" },
     deno: { help: ["deno", "--help"], why: "dtk itself" },
+    cargo: { help: ["cargo", "--help"], why: "rustc's dead_code warnings (cargo check, in the background)" },
 }
 
 const answers = new Map()

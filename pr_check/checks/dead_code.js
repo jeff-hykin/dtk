@@ -53,14 +53,75 @@ async function rustDeadCode(pr) {
     return found
 }
 
+const rustChange = (path) => path.endsWith(".rs") || /(^|\/)Cargo\.(toml|lock)$/.test(path)
+
+function crateOf(pr, path) {
+    const parts = path.split("/").slice(0, -1)
+    for (let depth = parts.length; depth >= 0; depth--) {
+        const dir = parts.slice(0, depth).join("/")
+        try {
+            Deno.statSync(`${pr.worktree}/${dir ? `${dir}/` : ""}Cargo.toml`)
+            return dir
+        } catch {
+            // keep walking up
+        }
+    }
+    return null
+}
+
+/** rustc's dead_code warnings from the background cargo check (started here when missing or for an older head). */
+async function cargoDeadCode(pr) {
+    const changed = pr.files.filter((file) => rustChange(file.path) && file.status !== "deleted")
+    if (!changed.length) {
+        return null
+    }
+    // only Rust source changes can add dead code (a Cargo.toml pin bump can't)
+    const crates = [...new Set(changed.filter((file) => file.path.endsWith(".rs")).map((file) => crateOf(pr, file.path)).filter((crate) => crate !== null))]
+    if (!crates.length) {
+        return null
+    }
+    const path = `${pr.dir}/rust_dead_code.json`
+    let report = null
+    try {
+        report = JSON.parse(Deno.readTextFileSync(path))
+    } catch {
+        // not run yet
+    }
+    const running = report?.status === "running" && report.pid && (await $`kill -0 ${report.pid}`.quiet().noThrow()).code === 0
+    if (report?.head === pr.head && (report.status === "done" || running)) {
+        return { path, crates, report }
+    }
+    // its own session, so it outlives this run (a plain child dies with the caller's process group)
+    const job = new Deno.Command("perl", {
+        args: ["-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV", Deno.execPath(), "run", "--allow-all", new URL("../rust_dead_code.js", import.meta.url).href, pr.dir, pr.worktree, pr.head, ...crates],
+        stdin: "null", stdout: "null", stderr: "null",
+    }).spawn()
+    job.unref()
+    return { path, crates, report: { head: pr.head, status: "started", crates: {} } }
+}
+
 export default {
     id: "dead_code",
-    title: "Dead code added (vulture for Python, unreferenced private items for Rust)",
-    tools: ["uvx", "git"],
+    title: "Dead code added (vulture for Python; rustc via a background cargo check for Rust, a name search until it's done)",
+    tools: ["uvx", "git", "cargo"],
     async run(pr) {
-        const found = [...await pythonDeadCode(pr), ...await rustDeadCode(pr)]
+        const found = await pythonDeadCode(pr)
+        const cargo = await cargoDeadCode(pr)
+        const built = new Set(Object.entries(cargo?.report.crates ?? {}).filter(([, state]) => state === "built").map(([crate]) => crate))
+        if (cargo?.report.status === "done") {
+            const added = new Map(pr.files.map((file) => [file.path, file.added]))
+            found.push(...cargo.report.found.filter((each) => added.get(each.file)?.has(each.line)).map((each) => ({ ...each, confidence: 100, source: "rustc" })))
+        }
+        // crates rustc hasn't checked (still building, or failed to build) fall back to the name search
+        found.push(...(await rustDeadCode(pr)).filter((each) => ![...built].some((crate) => each.file.startsWith(crate ? `${crate}/` : ""))))
+        const context = cargo && cargo.report.status !== "done"
+            ? [`Rust dead-code check (cargo check, rustc's own warnings) is ${cargo.report.status} in the background for ${cargo.crates.join(", ") || "the root crate"}; results go to ${cargo.path}. Rerun \`dtk pr_check ${pr.meta.url} --checks dead_code\` once its status is "done" (Rust dead code below is a name search until then).`]
+            : cargo
+            ? [`Rust dead code comes from rustc (cargo check); the full report is ${cargo.path}.`]
+            : []
         return {
-            data: { found },
+            context,
+            data: { found, rust: cargo ? { status: cargo.report.status, file: cargo.path, crates: cargo.report.crates } : null },
             flags: found.map((each) => ({
                 key: `${each.file}:${each.message}`,
                 file: each.file,

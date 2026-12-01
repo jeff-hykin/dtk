@@ -308,8 +308,8 @@ dtk skills                 # which are installed, and whether they're up to date
 dtk skills install         # install or update all of them into ~/.claude/skills
 ```
 
-- `review_pr <branch or PR>`: reviews a PR against the dimos review standards, most costly misses first:
-  a verdict, then file:line fixes. Never posts to GitHub unless you say so.
+- `pr_review_other_ppl <branch or PR>`: reviews someone else's PR (dtk pr_check first, then the judgment
+  calls): a verdict, then file:line fixes. Never posts to GitHub unless you say so.
 - `check_exceptions <branch or PR>`: writes or checks a PR's exception list (where it breaks the dimos
   rules, and why). A wording audit, then a strict review against the diff that sends back every break
   that could have been avoided.
@@ -317,7 +317,7 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 - `mod_info <module>`: runs `dtk mod_info` and explains what it found (type mismatches, inputs nothing
   writes).
 
-- `pr_check <pr>`: runs `dtk pr_check` and works through what it reports.
+- `pr_review_self <pr>`: fixes your own PR until `dtk pr_check` is clean (what the PR guard has agents do).
 - `pr_check_add_check`: how to add a checker to `dtk pr_check`.
 - `dimos_messages`: rules for stream message types (reuse first; never carry other data in `seq`/`frame_id`).
 
