@@ -16,13 +16,18 @@ A break that can be fixed has to be fixed in the code. Listing it is not enough.
 
 1. Find the PR: `gh pr view <n|branch> -R dimensionalOS/dimos --json number,url,headRefName,body`. Refer to
    it by branch name.
-2. Find the list: in what the user pasted, a file they name, or the PR body/comments. If there isn't one and the
+2. Run `dtk pr_check <pr> --only exception_list` first: the list lives at its `path`
+   (`/tmp/dimos/prs/<number>/exception_list.md`), and its `rulesPath` has this PR's extra rules (core files it
+   edits, modules it adds, tests with timeouts, ...): give those to the reviewer with the rules below. Otherwise find
+   the list in what the user pasted, a file they name, or the PR body/comments. If there isn't one and the
    user owns the PR, write one from the diff using the rules below, then check it.
 3. Run the wording audit (below). Use a subagent on a mid-size model (`model: "sonnet"`) when you can spawn one.
    Give it ONLY the list's text and the rules, not the diff.
 4. Run the strict review (below). Use a subagent on the strongest model (`model: "opus"`) when you can.
    Give it the list and `gh pr diff <n>`, minus lock files.
-5. Report (below). If the user owns the PR: fix the code for every `fix` and `missing` item, push only if
+5. Record the review's verdict so pr_check (and the PR guard) know it passed:
+   `dtk pr_check <pr> --exception-review pass|fail --note "<one line>"`.
+6. Report (below). If the user owns the PR: fix the code for every `fix` and `missing` item, push only if
    they say to, rewrite the list, and run both checks again until only justified items are left.
    Never post anything to GitHub unless the user says to.
 

@@ -276,6 +276,29 @@ blueprint sets on it, and a link to its source.
 The page template is `graph/index.html`, built from `graph/src/` against a dimos-react checkout:
 `deno run -A graph/build.js ~/repos/dimos-react`.
 =======
+### Checking a PR
+
+```sh
+dtk pr_check https://github.com/dimensionalOS/dimos/pull/5613   # everything, as JSON
+dtk pr_check 5613 --only github,messages                        # just what to fix
+dtk pr_check 5613 --address constants-1a2b3c4d --reason "..."   # a flag that isn't a problem
+dtk pr_check --list                                             # the checkers
+```
+
+Checks that need no model: CI, greptile threads, conflicts and labels; the PR description; lines changed
+(lockfiles and tests aside); core edits; modules added or edited; every blueprint the PR adds or changes, drawn
+(`dtk graph`'s page) and checked for wiring mistakes; tests and their sleeps, timeouts and polling; multi-line
+comments; hardcoded numbers; dead code (vulture); print(), env-var reads, TODOs, new dependencies, big files.
+
+The output has standard sections (`summary`, `github`, `skills` to load, `messages` to act on, `exception_list`
+status, each checker's own data under `checks`, and `errors`). A checker that fails is reported and the others
+still run. Each PR gets `/tmp/dimos/prs/<number>/` (`$DIMOS_PR_DIR`): a checkout of its head, the last output,
+blueprint graphs, flags marked addressed, and its exception list with the reviewer's verdict
+(`--exception-review pass|fail`).
+
+Checkers live one per file in `pr_check/checks/`, listed in `pr_check/checks.js`; the `pr_check_add_check` skill
+says how to add one.
+
 ### Claude Code skills
 
 ```sh
@@ -291,6 +314,9 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 
 - `mod_info <module>`: runs `dtk mod_info` and explains what it found (type mismatches, inputs nothing
   writes).
+
+- `pr_check <pr>`: runs `dtk pr_check` and works through what it reports.
+- `pr_check_add_check`: how to add a checker to `dtk pr_check`.
 
 Each skill is one file, `skills/<name>/SKILL.md`; a new one also needs its name in `commands/skills.js`.
 >>>>>>> jeff/feat/skills

@@ -19,7 +19,8 @@ async function blueprintGraph(name) {
     })
     let graph = null
     try {
-        graph = JSON.parse(stdout)
+        // libraries print banners on stdout (pygame) before the json line
+        graph = JSON.parse(stdout.split("\n").findLast((line) => line.startsWith("{")))
     } catch {
         // reported below
     }

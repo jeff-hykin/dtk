@@ -12,6 +12,7 @@ import log from "./log.js"
 import net from "./net.js"
 import genBlue from "./gen_blue.js"
 import graph from "./graph.js"
+import prCheck from "./pr_check.js"
 import python from "./python.js"
 import run from "./run.js"
 import skills from "./skills.js"
@@ -32,6 +33,7 @@ export const commands = [
     loopReplay,
     constellation,
     python,
+    prCheck,
     genBlue,
     graph,
     fk,

@@ -183,6 +183,9 @@ def main() -> None:
 
     try:
         blueprint = autoconnect(get_by_name_or_exit(arguments.blueprint))
+        # newer dimos composes into a MetaBlueprint whose choices resolve to a plain Blueprint
+        if hasattr(blueprint, "solidify"):
+            blueprint = blueprint.solidify()
     except SystemExit:
         # get_by_name_or_exit already said why; report it as data rather than
         # letting the exit code be the only thing the caller sees.
