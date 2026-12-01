@@ -1,4 +1,5 @@
 // Runs the checkers on one PR into the structured output, and keeps the per-PR records (addressed flags, list review).
+import $ from "jsr:@david/dax@0.42.0"
 import { checks } from "./checks.js"
 import { loadPr, parsePrRef, prDirOf } from "./context.js"
 import { toolWorks } from "./tools.js"
@@ -14,6 +15,7 @@ const readJson = (path, fallback) => {
 }
 
 async function hash(text) {
+    text = text.replace(/^(head|artifact):.*$/gm, "").trim()
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
 }
@@ -50,16 +52,24 @@ export function unaddress(ref, ids) {
 export async function recordExceptionReview(ref, verdict, note) {
     const dir = prDirOf(parsePrRef(ref))
     const list = Deno.readTextFileSync(exceptionListPath(dir))
-    const last = readJson(`${dir}/output.json`, null)
-    const record = { verdict, note: note ?? null, listHash: await hash(list), head: last?.summary?.head ?? null, at: new Date().toISOString() }
+    const id = parsePrRef(ref)
+    const head = (await $`gh pr view ${id.number} -R ${`${id.owner}/${id.repo}`} --json headRefOid -q .headRefOid`.quiet().text()).trim()
+    const record = { verdict, note: note ?? null, listHash: await hash(list), head, at: new Date().toISOString() }
     Deno.writeTextFileSync(reviewPath(dir), JSON.stringify(record, null, 1))
     return record
 }
 
+async function commitsOtherThanMerges(pr, since) {
+    const result = await $`git -C ${pr.clone} rev-list --no-merges ${since}..${pr.head}`.quiet().noThrow()
+    return result.code !== 0 || result.stdout.trim() !== ""
+}
+
 async function exceptionListStatus(pr, rules) {
     const path = exceptionListPath(pr.dir)
-    const base = `Rules and format: the check_exceptions skill. This PR's own rules from pr_check:`
-    Deno.writeTextFileSync(rulesPath(pr.dir), [base, ...(rules.length ? rules.map((rule) => `- ${rule}`) : ["- (none)"])].join("\n") + "\n")
+    if (rules !== null) {
+        const base = `Rules and format: the check_exceptions skill. This PR's own rules from pr_check:`
+        Deno.writeTextFileSync(rulesPath(pr.dir), [base, ...(rules.length ? rules.map((rule) => `- ${rule}`) : ["- (none)"])].join("\n") + "\n")
+    }
     let list = null
     try {
         list = Deno.readTextFileSync(path)
@@ -83,7 +93,7 @@ async function exceptionListStatus(pr, rules) {
         status.state = "unreviewed"
     } else if (review.listHash !== await hash(list)) {
         status.state = "stale: the list changed after its review"
-    } else if (review.head && review.head !== pr.head) {
+    } else if (review.head && review.head !== pr.head && await commitsOtherThanMerges(pr, review.head)) {
         status.state = "stale: commits since its review"
     } else {
         status.state = review.verdict === "pass" ? "passed" : "failed"
@@ -148,7 +158,7 @@ export async function runChecks(ref, { only = null } = {}) {
         }
     }
     try {
-        output.exception_list = await exceptionListStatus(pr, rules)
+        output.exception_list = await exceptionListStatus(pr, only ? null : rules)
         if (output.exception_list.state !== "passed") {
             skills.add("check_exceptions")
         }
