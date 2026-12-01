@@ -28,3 +28,9 @@ export function configRelative(path) {
     }
     return path.startsWith("/") ? path : `${configPath.replace(/\/[^/]*$/, "")}/${path}`
 }
+
+/** Where the dimstack clone (team skills and PR checkers) lives: config `dimstack`, else dtk's cache. */
+export function dimstackPath() {
+    const configured = loadConfig().dimstack
+    return configured ? configRelative(configured) : `${Deno.env.get("DTK_CACHE") ?? `${home}/.cache/dtk`}/dimstack`
+}

@@ -26,8 +26,8 @@ places and turn built-in ones off:
 
 A folder loads every `.js` in it; paths can be relative to the config file, start with `~`, or be URLs. Each file is
 a checker exactly like the ones below. One that fails to load shows up in `errors` (and `dtk pr_check --list`).
-Import dtk's helpers by URL (`https://raw.githubusercontent.com/jeff-hykin/dtk/master/pr_check/python_ast.js`) or a
-path to a dtk checkout.
+It needs no imports: `run(pr, helpers)` gets `helpers.$` (dax, for shell commands), `helpers.context` (`isTest`,
+`isLockfile`, `isCore`, `touchedLines`, ...), `helpers.python` and `helpers.rust` (the tree-sitter helpers below).
 
 ## A checker
 

@@ -1,7 +1,13 @@
 // Runs the checkers on one PR into the structured output, and keeps the per-PR records (addressed flags, list review).
 import $ from "jsr:@david/dax@0.42.0"
 import { loadChecks } from "./checks.js"
+import * as context from "./context.js"
+import * as python from "./python_ast.js"
+import * as rust from "./rust_ast.js"
 import { loadPr, parsePrRef, prDirOf } from "./context.js"
+
+// handed to every checker, so one kept outside dtk (dimstack) needs no imports
+const helpers = { $, context, python, rust }
 import { toolWorks } from "./tools.js"
 
 export const sections = ["summary", "github", "skills", "context", "messages", "exception_list", "checks", "errors"]
@@ -136,7 +142,7 @@ export async function runChecks(ref, { only = null } = {}) {
             continue
         }
         try {
-            const result = (await check.run(pr)) ?? {}
+            const result = (await check.run(pr, helpers)) ?? {}
             output.checks[check.id] = { status: "ok", title: check.title, ...(result.data ?? {}) }
             for (const error of result.errors ?? result.data?.errors ?? []) {
                 output.errors.push({ check: check.id, message: error })
