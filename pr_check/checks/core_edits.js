@@ -20,6 +20,9 @@ export default {
                 ? [`This PR edits core (${nonTest.map((file) => file.path).join(", ")}). Each core file must be its own item, FIRST on the list, saying what breaks without the edit and why it can't live outside core. "It was convenient" is not a reason; a core edit is only allowed when it solves a general problem for many modules.`]
                 : [],
             skills: nonTest.length ? ["check_exceptions"] : [],
+            context: nonTest.length
+                ? [`This PR edits core: ${nonTest.map((file) => file.path).join(", ")}. Core edits should be avoided: move the change out of core if you can. Each one that stays must be justified FIRST on the exception list (what breaks without it, and why it can't live outside core).`]
+                : [],
         }
     },
 }

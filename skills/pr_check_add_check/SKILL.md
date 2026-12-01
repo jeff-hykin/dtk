@@ -28,6 +28,7 @@ export default {
             flags: [],          // { key, file, line, message }: messages for the agent
             skills: [],         // skill names to turn on (dtk's skills/ or installed ones)
             exceptionRules: [], // lines added to what the exception-list reviewer is told for this PR
+            context: [],        // things the agent must know that aren't fix-items (e.g. "core edits must be justified")
             errors: [],         // problems that didn't stop the checker
         }
     },

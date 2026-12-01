@@ -10,6 +10,12 @@ import comments from "./checks/comments.js"
 import constants from "./checks/constants.js"
 import deadCode from "./checks/dead_code.js"
 import hygiene from "./checks/hygiene.js"
+import polling from "./checks/polling.js"
+import swallowed from "./checks/swallowed.js"
+import oneLineFunctions from "./checks/one_line_functions.js"
+import pins from "./checks/pins.js"
+import messageTypes from "./checks/message_types.js"
+import frameNames from "./checks/frame_names.js"
 
 export const checks = [
     github,
@@ -23,4 +29,10 @@ export const checks = [
     constants,
     deadCode,
     hygiene,
+    polling,
+    swallowed,
+    oneLineFunctions,
+    pins,
+    messageTypes,
+    frameNames,
 ]

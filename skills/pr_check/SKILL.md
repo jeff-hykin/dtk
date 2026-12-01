@@ -14,6 +14,7 @@ graphs (`graphs/`), addressed flags, and the exception list.
 - `summary`: the PR, its head, where its records are, and one word per area.
 - `github`: `passed`, `ciRunning`, `pending`, and `failures` (`kind` ci/greptile/conflict/label, `url`, `message`).
 - `skills`: skills to load now (a checker turns one on when it applies, e.g. modules changed → mod_info).
+- `context`: things to know before you start (e.g. core edits must be justified on the exception list).
 - `messages`: flags to act on, each with an `id`, `file:line` and what to do.
 - `exception_list`: its `path`, `state` (missing / unreviewed / stale / passed / failed), and `rulesPath`, this PR's
   extra rules for whoever reviews the list.

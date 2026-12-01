@@ -288,7 +288,9 @@ dtk pr_check --list                                             # the checkers
 Checks that need no model: CI, greptile threads, conflicts and labels; the PR description; lines changed
 (lockfiles and tests aside); core edits; modules added or edited; every blueprint the PR adds or changes, drawn
 (`dtk graph`'s page) and checked for wiring mistakes; tests and their sleeps, timeouts and polling; multi-line
-comments; hardcoded numbers; dead code (vulture); print(), env-var reads, TODOs, new dependencies, big files.
+comments; hardcoded numbers; dead code (vulture); print(), env-var reads, TODOs, new dependencies, big files;
+polling loops; swallowed errors and new linter/type-checker suppressions; one-line functions; dependency pins to
+commits not on the dependency's main branch; new message types and `seq` misuse; hardcoded frame names (trial).
 
 The output has standard sections (`summary`, `github`, `skills` to load, `messages` to act on, `exception_list`
 status, each checker's own data under `checks`, and `errors`). A checker that fails is reported and the others
@@ -317,6 +319,7 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 
 - `pr_check <pr>`: runs `dtk pr_check` and works through what it reports.
 - `pr_check_add_check`: how to add a checker to `dtk pr_check`.
+- `dimos_messages`: rules for stream message types (reuse first; never carry other data in `seq`/`frame_id`).
 
 Each skill is one file, `skills/<name>/SKILL.md`; a new one also needs its name in `commands/skills.js`.
 >>>>>>> jeff/feat/skills

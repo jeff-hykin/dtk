@@ -4,7 +4,7 @@ import { checks } from "./checks.js"
 import { loadPr, parsePrRef, prDirOf } from "./context.js"
 import { toolWorks } from "./tools.js"
 
-export const sections = ["summary", "github", "skills", "messages", "exception_list", "checks", "errors"]
+export const sections = ["summary", "github", "skills", "context", "messages", "exception_list", "checks", "errors"]
 
 const readJson = (path, fallback) => {
     try {
@@ -103,7 +103,7 @@ async function exceptionListStatus(pr, rules) {
 
 /** Runs every checker (or `only` of them) on the PR. Never throws for a checker's failure: those go in `errors`. */
 export async function runChecks(ref, { only = null } = {}) {
-    const output = { summary: {}, github: null, skills: [], messages: [], addressed: [], exception_list: null, checks: {}, errors: [] }
+    const output = { summary: {}, github: null, skills: [], context: [], messages: [], addressed: [], exception_list: null, checks: {}, errors: [] }
     let pr
     try {
         pr = await loadPr(ref)
@@ -143,6 +143,7 @@ export async function runChecks(ref, { only = null } = {}) {
                 skills.add(skill)
             }
             rules.push(...(result.exceptionRules ?? []))
+            output.context.push(...(result.context ?? []).map((text) => ({ check: check.id, text })))
             for (const flag of result.flags ?? []) {
                 const id = `${check.id}-${(await hash(`${check.id}\0${flag.key ?? flag.message}`)).slice(0, 8)}`
                 const message = { id, check: check.id, file: flag.file ?? null, line: flag.line ?? null, message: flag.message }
