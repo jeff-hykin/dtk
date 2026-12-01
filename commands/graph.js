@@ -47,7 +47,7 @@ export default new Command()
         const template = await (await fetch(new URL("../graph/index.html", import.meta.url))).text()
         // `</` inside the json would end the script tag early
         const data = JSON.stringify(graph).replaceAll("</", "<\\/")
-        const page = template.replace("/*GRAPH_DATA*/null", () => data)
+        const page = template.replace("/*GRAPH_DATA*/", () => data)
         const out = options.out ?? `${cacheDir}/graph/${name}.html`
         Deno.mkdirSync(out.replace(/\/[^/]*$/, "") || ".", { recursive: true })
         Deno.writeTextFileSync(out, page)

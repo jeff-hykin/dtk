@@ -31,6 +31,14 @@ def atom_name(atom) -> str:
     return getattr(module, "name", None) or getattr(module, "__name__", "?")
 
 
+def message_type(value) -> str:
+    """`sensor_msgs.Imu`, the way Desktop's catalog names a message type."""
+    name = type_name(value)
+    parts = (getattr(value, "__module__", "") or "").split(".")
+    package = parts[-2] if len(parts) > 1 and parts[-1] == name else parts[-1]
+    return f"{package}.{name}" if package and package != "builtins" else name
+
+
 def type_name(value) -> str:
     return getattr(value, "__name__", None) or str(value)
 
@@ -110,9 +118,12 @@ def build(blueprint, name: str) -> dict:
         entry = {
             "id": module_id,
             "label": getattr(module_class, "__name__", module_id),
+            "class": f"{getattr(module_class, '__module__', '')}.{getattr(module_class, '__qualname__', module_id)}",
             "doc": (getattr(module_class, "__doc__", "") or "").strip().split("\n")[0],
             "inputs": [],
             "outputs": [],
+            # the shape dimos-react's BlueprintGraph takes (the gateway's catalog format)
+            "streams": [],
             "rpcs": methods_marked(module_class, "__rpc__"),
             "skills": methods_marked(module_class, "__skill__"),
             "config": {key: short(value) for key, value in (getattr(atom, "kwargs", {}) or {}).items()},
@@ -127,6 +138,12 @@ def build(blueprint, name: str) -> dict:
             described = {"name": stream.name, "type": type_name(stream.type)}
             if topic != stream.name:
                 described["wire"] = topic
+            entry["streams"].append({
+                "name": stream.name,
+                "type": message_type(stream.type),
+                "direction": stream.direction,
+                "wire": topic,
+            })
             for direction, bucket in (("out", "outputs"), ("in", "inputs")):
                 if stream.direction not in (direction, "inout"):
                     continue

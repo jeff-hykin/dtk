@@ -264,12 +264,15 @@ dtk graph unitree-go2-agentic        # writes ~/.cache/dtk/graph/<blueprint>.htm
 dtk graph <blueprint> -o graph.html  # somewhere else; --no-open, --json for the raw data
 ```
 
-One self-contained page: every module, every topic (with its type) between them, and dashed
-"calls" lines for the module references (`Spec` fields) the way the coordinator resolves them.
-Across the top it lists topics two modules write (tf aside), inputs nothing writes, likely
-misspellings, and references nothing provides. Click a module for its streams, calls, skills,
-RPCs, what the blueprint sets on it, and a link to its source; click a topic for who writes and
-reads it.
+One self-contained page drawn by dimos-react's `BlueprintGraph`, the same graph Desktop's Launcher
+shows: every module and the topics between them, with its layouts, search and zoom. On top, a badge
+lists wiring warnings: topics two modules write (tf aside), inputs nothing writes, likely
+misspellings, and module references nothing provides. Click a module for what it calls (its `Spec`
+references, resolved the way the coordinator does), what calls it, its skills, RPCs, what the
+blueprint sets on it, and a link to its source.
+
+The page template is `graph/index.html`, built from `graph/src/` against a dimos-react checkout:
+`deno run -A graph/build.js ~/repos/dimos-react`.
 
 ### Managing what is downloaded
 
