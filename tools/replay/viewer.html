@@ -289,7 +289,7 @@ class Recording {
     constructor(info) {
         this.info = info
         this.t = 0; this.playing = false; this.speed = 30
-        this.show = { mode: innerWidth > 900 ? "both" : "gsc", gt: false, edges: true, path: true, plan: true, tags: true, found: false, icp: false, uninformative: false, confidence: false }
+        this.show = { mode: innerWidth > 900 ? "both" : "gsc", gt: false, edges: true, path: true, plan: true, tags: true, found: false, icp: false, uninformative: false, confidence: false, edgeMemory: 120 }
         this.view = null; this.selected = null
         // everything under the label folds away; open by default
         this.body = $("details", { class: "rec", open: "" }, $("summary", {}, $("h2", {}, info.label)), $("p", { class: "muted" }, "loading…"))
@@ -350,6 +350,10 @@ class Recording {
             box.onchange = () => { this.show[key] = box.checked; this.draw() }
             return $("span", {}, $("label", { title: disabled ? "no data for this recording" : "" }, box, ` ${label}`), TIPS[`cb_${key}`] ? help(`cb_${key}`) : null)
         }
+        // how long a loop edge stays drawn after its newest change (committed / rejected / applied), fading out over it
+        const edgeMemory = $("select", { "aria-label": "loop edges shown", title: "loop edges fade out this long after their newest change" },
+            ...[[30, "edges: last 30 s"], [120, "edges: last 2 min"], [600, "edges: last 10 min"], [0, "edges: all"]].map(([v, label]) => $("option", { value: v }, label)))
+        edgeMemory.value = this.show.edgeMemory; edgeMemory.onchange = () => { this.show.edgeMemory = +edgeMemory.value; this.draw() }
         const modeButtons = ["gsc", "ivan", "both"].filter(k => k === "both" ? Object.keys(this.methods).length > 1 : this.methods[k]).map(k => {
             const b = $("button", { onclick: () => { this.show.mode = k; this.layout() } }, k === "both" ? "Side by side" : SIDE[k])
             b.dataset.mode = k
@@ -359,7 +363,7 @@ class Recording {
         const hasPlan = Object.values(this.methods).some(m => m.plan)
         el.append($("div", { class: "controls" }, ...modeButtons,
             toggle("GT map", "gt", !meta.gt),
-            ...STAGES.map(([key, label]) => toggle(label, key, !(meta.loops && meta.loops.diag))), toggle("committed / applied", "edges"), toggle("trajectory", "path"), toggle("planner path", "plan", !hasPlan),
+            ...STAGES.map(([key, label]) => toggle(label, key, !(meta.loops && meta.loops.diag))), toggle("committed / applied", "edges"), edgeMemory, toggle("trajectory", "path"), toggle("planner path", "plan", !hasPlan),
             toggle("AprilTags", "tags", !Object.values(this.methods).some(m => (m.meta.tags || []).length)),
             $("span", { class: "muted" }, meta.gt ? `GT: ${meta.gt}` : "no GT")))
         this.slider = $("input", { type: "range", min: 0, max: meta.duration_s, step: 0.1, value: this.t, "aria-label": "time" })
@@ -618,13 +622,16 @@ class Recording {
             for (const [s, t, ts, finalState, , events, strength] of m.meta.edges) {
                 if (s >= b.n || t >= b.n) { continue }
                 // its state at the time shown: the newest committed / rejected / applied event so far
-                let state = events ? null : (ts > this.t ? null : finalState)
-                for (const [when, value] of events || []) { if (when <= this.t) { state = value } }
+                let state = events ? null : (ts > this.t ? null : finalState), changed = ts
+                for (const [when, value] of events || []) { if (when <= this.t) { state = value; changed = when } }
                 if (state === null) { continue }
+                // older edges fade out over the chosen memory, so the newest stand out (0 = keep all)
+                const memory = this.show.edgeMemory, fade = memory > 0 ? 1 - (this.t - changed) / memory : 1
+                if (fade <= 0) { continue }
                 ctx.strokeStyle = state === 6 ? colors["edge-ok"] : state === 5 ? colors["edge-bad"] : colors["edge-other"]
                 // strength against its yank (evidence / the evidence the yank alone requires): faint and thin at 1x, solid and 3x wider at 4x
                 const solid = strength == null ? 1 : Math.min(1, Math.log2(Math.max(1, strength)) / 2)
-                ctx.globalAlpha = Math.max(0.12, solid); ctx.lineWidth = (1 + 2 * solid) * dpr
+                ctx.globalAlpha = Math.max(0.12, solid) * fade; ctx.lineWidth = (1 + 2 * solid) * dpr
                 ctx.beginPath(); ctx.moveTo(px(b.poses[3 * s]), py(b.poses[3 * s + 1])); ctx.lineTo(px(b.poses[3 * t]), py(b.poses[3 * t + 1])); ctx.stroke()
             }
             ctx.globalAlpha = 1
