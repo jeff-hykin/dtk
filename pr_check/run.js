@@ -49,12 +49,12 @@ export function unaddress(ref, ids) {
 }
 
 /** Records the exception-list reviewer's verdict for the list as it is now, at the PR head the last run saw. */
-export async function recordExceptionReview(ref, verdict, note) {
+export async function recordExceptionReview(ref, verdict, note, by = "agent") {
     const dir = prDirOf(parsePrRef(ref))
     const list = Deno.readTextFileSync(exceptionListPath(dir))
     const id = parsePrRef(ref)
     const head = (await $`gh pr view ${id.number} -R ${`${id.owner}/${id.repo}`} --json headRefOid -q .headRefOid`.quiet().text()).trim()
-    const record = { verdict, note: note ?? null, listHash: await hash(list), head, at: new Date().toISOString() }
+    const record = { verdict, by, note: note ?? null, listHash: await hash(list), head, at: new Date().toISOString() }
     Deno.writeTextFileSync(reviewPath(dir), JSON.stringify(record, null, 1))
     return record
 }
@@ -95,8 +95,11 @@ async function exceptionListStatus(pr, rules) {
         status.state = "stale: the list changed after its review"
     } else if (review.head && review.head !== pr.head && await commitsOtherThanMerges(pr, review.head)) {
         status.state = "stale: commits since its review"
+    } else if (review.verdict !== "pass") {
+        status.state = "failed"
     } else {
-        status.state = review.verdict === "pass" ? "passed" : "failed"
+        // only the PR guard's independent reviewer can pass a list; an author's own check doesn't count
+        status.state = review.by === "independent" ? "passed" : "self-reviewed: waiting for the independent review"
     }
     return status
 }

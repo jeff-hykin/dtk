@@ -36,5 +36,6 @@ checker (a partial run doesn't overwrite `output.json`).
    It comes back if the code under it changes. Never address something just to make it go away.
 3. Exception list: write it at `exception_list.path` (load the check_exceptions skill for the rules and format), give
    the reviewer the rules in `exception_list.rulesPath`, then record its verdict:
-   `dtk pr_check <pr> --exception-review pass|fail --note "<what it said>"`. A later commit or edit makes it stale.
+   `dtk pr_check <pr> --exception-review pass|fail --note "<what it said>"`. That shows as "self-reviewed"; the PR
+   guard's independent reviewer then checks the list and only its pass counts. A later commit or edit makes it stale.
 4. Rerun `dtk pr_check <pr> --only summary` until `github` is passing, there are no messages, and the list passed.

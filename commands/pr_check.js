@@ -20,6 +20,7 @@ export default new Command()
     .option("--unaddress <ids:string>", "Show these message ids again")
     .option("--exception-review <verdict:string>", "Record the exception-list reviewer's verdict (pass or fail) for the list as it is now")
     .option("--note <text:string>", "A note to keep with --exception-review")
+    .option("--by <who:string>", "Who reviewed it (default agent; only the PR guard's independent reviewer passes a list)", { default: "agent" })
     .option("--list", "List the checkers and the CLI tools they need")
     .option("--tools", "Check that every CLI tool the checkers need answers --help")
     .example("everything", "dtk pr_check https://github.com/dimensionalOS/dimos/pull/5613")
@@ -57,7 +58,7 @@ export default new Command()
             if (!["pass", "fail"].includes(options.exceptionReview)) {
                 throw new DtkError("dtk pr_check: --exception-review is pass or fail")
             }
-            console.log(JSON.stringify(await recordExceptionReview(pr, options.exceptionReview, options.note), null, 1))
+            console.log(JSON.stringify(await recordExceptionReview(pr, options.exceptionReview, options.note, options.by), null, 1))
             return
         }
         const output = await runChecks(pr, { only: options.checks ? list(options.checks) : null })

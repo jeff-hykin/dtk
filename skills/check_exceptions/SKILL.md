@@ -25,8 +25,8 @@ A break that can be fixed has to be fixed in the code. Listing it is not enough.
    Give it ONLY the list's text and the rules, not the diff.
 4. Run the strict review (below). Use a subagent on the strongest model (`model: "opus"`) when you can.
    Give it the list and `gh pr diff <n>`, minus lock files.
-5. Record the review's verdict so pr_check (and the PR guard) know it passed:
-   `dtk pr_check <pr> --exception-review pass|fail --note "<one line>"`.
+5. Record your check's verdict: `dtk pr_check <pr> --exception-review pass|fail --note "<one line>"`. It shows as
+   "self-reviewed": only the PR guard's independent reviewer can mark a list passed, so never pass `--by`.
 6. Report (below). If the user owns the PR: fix the code for every `fix` and `missing` item, push only if
    they say to, rewrite the list, and run both checks again until only justified items are left.
    Never post anything to GitHub unless the user says to.
@@ -60,11 +60,20 @@ words a non-engineer could follow.
 ```
 Exceptions: <PR url> (<branch>)
 <one line: what the change does>
-- Core edit: <file> — <why it must be in core: what breaks without it, why it can't live elsewhere>
-- <break> — <why it's needed / why the rule's way doesn't work here>
+- Core edit: <path/to/file> — To <what the PR is for>, we need <what has to happen>, and that is done by changing <what> in <file>.
+- New message type: <package>.<Name> — To <what the PR is for>, we need <what data on a stream>, and no existing type carries it because <why>.
+- <break> — To <what the PR is for>, we need <what>, and <why the rule's way doesn't work here>.
 Modules:
   <ModuleName>  in: <topic>: <Type>, ...  out: <topic>: <Type>, ...
 ```
+
+Every justification follows that order: the goal first ("To respond to RPC calls"), then what that needs ("we need
+to answer calls"), then the change that does it ("and that is done by changing the call loop in module.rs").
+Not "this is the loop every module runs in, so only here can it...": start from the goal.
+
+Write each file as its full path (the page shows just the file name, linked to the file). A "New message type"
+item is only for a real new type (a new class in dimos/msgs or a new LCM definition), named first; a new topic
+carrying an existing type is not one.
 
 Only name breaks. Never write what the PR does NOT do ("no core edits", "Modules: no stream changes").
 Leave out the Modules block when no module changed. With no breaks at all, the list is the summary line plus
@@ -73,12 +82,14 @@ Leave out the Modules block when no module changed. With no breaks at all, the l
 A good example:
 
 ```
-- Core edit: native/rust/dimos-module (shared Rust library) — answering a call means speaking Python's
-  RPC message format; done once here, every Rust module gets it instead of each one copying ~800 lines.
-- Core edit: dimos/core/native_module.py — every Rust module's Python side is this class, and it's the
-  only place that launches the process, so "wait until ready" and "run the stop hook" can only go here.
-- Constants (wire version, tag 4040, ...) — they must equal Python's exact values or the two sides
-  can't read each other's messages, so they can't be settings.
+- Core edit: native/rust/dimos-module/src/rpc.rs — To let Python call functions in a Rust module, Rust needs to
+  read and write Python's call messages, and that is done by adding that format in rpc.rs, once for every Rust
+  module instead of each one copying ~800 lines.
+- Core edit: dimos/core/native_module.py — To wait until a Rust module is ready and to run its stop hook, the
+  Python side needs to wait for the module to register, and that is done by changing how native_module.py
+  launches the process (it's the only place that does).
+- Constants (wire version, tag 4040, ...) — To read each other's messages, Rust and Python need the exact same
+  values, so these copy Python's and can't be settings.
 ```
 
 ## Wording audit prompt
@@ -90,6 +101,10 @@ Judge only the text. Flag every line that:
 - Over-explains, repeats itself, or uses jargon or code names where plain words would do.
 - Puts a core edit anywhere but first.
 - Is missing the one-line summary, or has more than one.
+- Doesn't follow the order "To <goal>, we need <what>, and that is done by changing <what> in <file>" (a
+  justification that starts from the file or the code instead of the goal).
+- Writes a file without its path, or names a "New message type" item that doesn't start with the type's name, or
+  isn't a real new message type (a new topic with an existing type is not one): rewrite it, or delete it.
 
 For each: the line, the problem in a few words, and a rewrite (or "delete"). Never invent a reason: where one
 is missing, end the rewrite with "because <REASON NEEDED>". If nothing is wrong, say OK.
