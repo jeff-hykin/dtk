@@ -6,6 +6,7 @@
   dtk mod_info --scan BLUEPRINT_FILE.py   every module the file references, with its .remappings() applied
   dtk mod_info --scan --modules A,B,C     those modules together
   dtk mod_info --scan --all               every module in the repo (noisy: shows each stream with no partner)
+  dtk mod_info --json-all                 every module's file, inputs and outputs as JSON
   options: --repo PATH (default: the git repo of the cwd, else ~/repos/dimos)
 
 Streams connect by (name after remapping, type) (module_coordinator._connect_streams). The scan reports:
@@ -15,6 +16,7 @@ Streams connect by (name after remapping, type) (module_coordinator._connect_str
 """
 
 import ast
+import json
 import re
 import subprocess
 import sys
@@ -315,6 +317,16 @@ def main() -> None:
     index = Index(repo_root(repo))
     if not args or args[0] in ("-h", "--help"):
         print(__doc__); return
+    if args[0] == "--json-all":
+        # every module in the repo: name -> file, inputs, outputs (for diffing two checkouts)
+        mods = sorted(n for n in index.classes if n not in BASES and index.is_module(n))
+        out = {}
+        for name in mods:
+            info = index.info(name)
+            if info:
+                out[name] = {"file": info["file"], "inputs": info["inputs"], "outputs": info["outputs"]}
+        print(json.dumps(out))
+        return
     if args[0] == "--scan":
         rest = args[1:]
         if rest[:1] == ["--all"]:
