@@ -111,7 +111,16 @@ export async function loadPr(ref, { repoPath = null } = {}) {
     const git = (args) => $`git -C ${clone} ${args}`.quiet()
     await git(["fetch", "-q", "origin", `+refs/pull/${id.number}/head:refs/dtk/pr/${id.number}`, `+refs/heads/${meta.baseRefName}:refs/dtk/base/${meta.baseRefName}`])
     const head = meta.headRefOid
-    const base = (await git(["merge-base", head, `refs/dtk/base/${meta.baseRefName}`]).text()).trim()
+    const mergeBase = async () => (await git(["merge-base", head, `refs/dtk/base/${meta.baseRefName}`]).noThrow().text()).trim()
+    let base = await mergeBase()
+    if (!base && (await git(["rev-parse", "--is-shallow-repository"]).text()).trim() === "true") {
+        // a shallow clone (someone fetched with --depth) hides the shared history: restore it once
+        await git(["fetch", "-q", "--unshallow", "origin"]).noThrow()
+        base = await mergeBase()
+    }
+    if (!base) {
+        throw new Error(`no common history between the PR head and ${meta.baseRefName} in ${clone}`)
+    }
     const worktree = `${dir}/head`
     let checkedOut = null
     try {
