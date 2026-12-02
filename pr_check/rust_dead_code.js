@@ -55,6 +55,8 @@ for (const crate of crates) {
     save()
 }
 report.status = "done"
+// the build folder is gigabytes per PR and the disk is shared: a next run starts cold (under a minute) rather than keep it
+Deno.removeSync(targetDir, { recursive: true })
 report.finished = new Date().toISOString()
 delete report.pid
 save()
