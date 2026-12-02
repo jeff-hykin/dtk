@@ -1,5 +1,6 @@
 // Dependency pins (Cargo, uv, pyproject, flake) the PR points at a GitHub commit that isn't on that repo's default branch: after a squash merge or branch delete it's gone.
 import $ from "jsr:@david/dax@0.42.0"
+import { editsRustSdk, isRustSdkPin } from "./rust_sdk_repins.js"
 
 const manifest = /(^|\/)(Cargo\.toml|Cargo\.lock|pyproject\.toml|uv\.lock|requirements[^/]*\.txt|package\.json|deno\.json)$/
 const repoUrl = /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/?#@"'\s]|$)/
@@ -30,19 +31,23 @@ export default {
     tools: ["gh"],
     async run(pr) {
         const candidates = new Map()
+        const sdkEdited = editsRustSdk(pr)
         for (const file of pr.files) {
             if (manifest.test(file.path)) {
                 for (const [line, text] of file.added) {
                     const repo = repoUrl.exec(text)
                     const commit = sha.exec(text)
-                    if (repo && commit) {
+                    // the autofix bot repins these to this branch and back to main on merge (rust_sdk_repins)
+                    if (repo && commit && !(sdkEdited && isRustSdkPin(text))) {
                         candidates.set(`${repo[1]}/${repo[2]}@${commit[1]}`, { owner: repo[1], repo: repo[2], sha: commit[1], file: file.path, line })
                     }
                 }
             }
             if (file.path.endsWith("flake.lock") && file.status !== "deleted") {
                 const before = new Set(flakePins(await pr.readBase(file.path)).map((locked) => locked.rev))
-                for (const locked of flakePins(pr.read(file.path)).filter((each) => !before.has(each.rev))) {
+                // a Rust module's flake pins the dimos repo for its Rust library: repinned with it (rust_sdk_repins)
+                const sdkRepin = (locked) => sdkEdited && /(^|\/)rust\/flake\.lock$/.test(file.path) && locked.owner?.toLowerCase() === "dimensionalos" && locked.repo === "dimos"
+                for (const locked of flakePins(pr.read(file.path)).filter((each) => !before.has(each.rev) && !sdkRepin(each))) {
                     candidates.set(`${locked.owner}/${locked.repo}@${locked.rev}`, { owner: locked.owner, repo: locked.repo, sha: locked.rev, file: file.path, line: null })
                 }
             }

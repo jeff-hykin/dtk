@@ -15,6 +15,7 @@ import polling from "./checks/polling.js"
 import swallowed from "./checks/swallowed.js"
 import oneLineFunctions from "./checks/one_line_functions.js"
 import pins from "./checks/pins.js"
+import rustSdkRepins from "./checks/rust_sdk_repins.js"
 import messageTypes from "./checks/message_types.js"
 import frameNames from "./checks/frame_names.js"
 
@@ -34,6 +35,7 @@ export const builtinChecks = [
     swallowed,
     oneLineFunctions,
     pins,
+    rustSdkRepins,
     messageTypes,
     frameNames,
 ]

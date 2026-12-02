@@ -1,5 +1,6 @@
 // print(), env-var reads, TODOs, new dependencies and big files in what the PR adds.
 import { isLockfile, isTest } from "../context.js"
+import { editsRustSdk, isRustSdkPin } from "./rust_sdk_repins.js"
 
 const manifests = /(^|\/)(pyproject\.toml|Cargo\.toml|package\.json|deno\.json|flake\.nix|requirements[^/]*\.txt)$/
 
@@ -18,6 +19,10 @@ export default {
                 // a line the PR only edited (a comment, a version) names a package the base already had
                 const baseText = await pr.readBase(file.path)
                 for (const [line, text] of file.added) {
+                    // repinned by the autofix bot when the shared Rust library changes (rust_sdk_repins)
+                    if (editsRustSdk(pr) && isRustSdkPin(text)) {
+                        continue
+                    }
                     const name = text.match(/^\s*["']?([\w@./-]+?)["']?(\s*[=:<>~^!;[ ]|["',]|$)/)?.[1]
                     if (name && new RegExp(`(^|["'\\s])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(["'\\s=:<>~^!;[]|$)`, "m").test(baseText)) {
                         continue
