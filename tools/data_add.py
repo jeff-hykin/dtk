@@ -356,6 +356,23 @@ def main() -> None:
                         pass  # a frozen message; nothing to do about it here
         return payload
 
+    # outputs are stamped on the recording's clock: the module's own stamp if it is data time, else last input + elapsed
+    clock = {"data": None, "wall": None}
+
+    def data_time(payload):
+        stamp = getattr(payload, "ts", None)
+        if clock["data"] is None:
+            return stamp if isinstance(stamp, float) else time.time()
+        if isinstance(stamp, float) and abs(stamp - clock["data"]) < 3600:
+            return stamp
+        mapped = clock["data"] + (time.monotonic() - clock["wall"]) * arguments.speed
+        if isinstance(stamp, float):
+            try:
+                payload.ts = mapped
+            except Exception:
+                pass  # a frozen message keeps its stamp; its row still gets the data time
+        return mapped
+
     make_transport = transport_maker()
     try:
         publishers = {}
@@ -389,7 +406,7 @@ def main() -> None:
                 listener = make_transport(topic, payload_types[stream])
 
                 def capture(payload, sink=sink, target=target):
-                    sink.append(payload, ts=time.time())
+                    sink.append(payload, ts=data_time(payload))
                     written[target] += 1
 
                 listener.subscribe(capture)
@@ -419,6 +436,8 @@ def main() -> None:
             # A ReplayStream's observable emits the decoded payload itself, not an
             # Observation wrapping it.
             def send(payload, transport=transport, remappings=remappings, sent=sent):
+                if isinstance(getattr(payload, "ts", None), float):
+                    clock["data"], clock["wall"] = payload.ts, time.monotonic()
                 transport.publish(remap_frame(payload, remappings))
                 sent["count"] += 1
                 if sent["count"] % 50 == 0:
