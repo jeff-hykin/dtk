@@ -4,7 +4,9 @@
 import argparse
 import heapq
 import json
+import re
 import sqlite3
+import struct
 import sys
 import time
 from pathlib import Path
@@ -285,6 +287,135 @@ def stored_jpeg_events(database_path, stream_name, limit):
         connection.close()
 
 
+# Map Editor writes a named map into a .db as `map_<name>_<leaf>` (and into an .mcap as
+# `map/<name>/<leaf>` with `message_encoding="lcm"` + `lcm_type` / `dimos.payload_type`
+# metadata) and decodes those channels as raw LCM when reopening. Passing them through as
+# LCM keeps saved maps, annotations, transforms, floor grids and places intact.
+MAP_LEAVES = ("cloud", "voxels", "path", "annotations", "views", "slice", "pipeline", "named_locations")
+LCM_STRING_FINGERPRINT = b"\x21\xbf\x37\x09\x9b\x9d\x5e\x15"
+
+
+def is_map_name(name):
+    return (
+        1 <= len(name) <= 64
+        and name[0].isascii()
+        and name[0].isalpha()
+        and all(ch.isascii() and (ch.isalnum() or ch == "_") for ch in name)
+    )
+
+
+def lcm_type_from_payload_module(payload_module):
+    parts = payload_module.split(".")
+    if parts[:2] == ["dimos", "msgs"] and len(parts) in (4, 5):
+        return f"{parts[2]}.{parts[-1]}"
+    return payload_module
+
+
+def saved_map_target(stream_name, lcm_type):
+    if stream_name == "named_locations" and lcm_type == "visualization_msgs.InteractiveMarkerUpdate":
+        return "/named_locations", None
+    if stream_name.startswith(("map_builder_", "map/")) or not stream_name.startswith("map_"):
+        return None, None
+    rest = stream_name[4:]
+    leaf = next((candidate for candidate in MAP_LEAVES if rest.endswith("_" + candidate)), None)
+    if leaf is None:
+        floor_match = re.search(r"_(floor_\d+)$", rest)
+        if floor_match:
+            leaf = floor_match.group(1)
+    if leaf is None:
+        return None, None
+    map_name = rest[: -(len(leaf) + 1)]
+    if not is_map_name(map_name):
+        return None, None
+    return f"map/{map_name}/{leaf}", (map_name if leaf == "annotations" else None)
+
+
+def rewrite_annotations_floors(blob, map_name):
+    if len(blob) < 13 or blob[:8] != LCM_STRING_FINGERPRINT or blob[-1] != 0:
+        return blob
+    (length,) = struct.unpack_from(">I", blob, 8)
+    if len(blob) != 12 + length:
+        return blob
+    try:
+        state = json.loads(blob[12:-1].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return blob
+    floors = state.get("floorStreams") if isinstance(state, dict) else None
+    if not isinstance(floors, list) or not floors:
+        return blob
+    pattern = re.compile(rf"^map_{re.escape(map_name)}_(floor_\d+)$")
+    rewritten = [
+        f"map/{map_name}/{match.group(1)}" if isinstance(entry, str) and (match := pattern.match(entry)) else entry
+        for entry in floors
+    ]
+    if rewritten == floors:
+        return blob
+    state["floorStreams"] = rewritten
+    encoded = json.dumps(state, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return LCM_STRING_FINGERPRINT + struct.pack(">I", len(encoded) + 1) + encoded + b"\x00"
+
+
+def saved_lcm_streams(database_path):
+    connection = sqlite3.connect(str(database_path))
+    try:
+        rows = connection.execute("SELECT name, config FROM _streams").fetchall()
+        blob_tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        result = {}
+        for name, config_json in rows:
+            config = json.loads(config_json)
+            codec_id = config.get("codec_id", "lcm")
+            payload_module = config.get("payload_module", "")
+            lcm_type = lcm_type_from_payload_module(payload_module)
+            if codec_id not in ("lcm", "lz4+lcm") or not re.fullmatch(r"\w+\.\w+", lcm_type):
+                continue
+            default_topic, annotations_map = saved_map_target(name, lcm_type)
+            if default_topic is None:
+                continue
+            quoted = '"' + name.replace('"', '""') + '"'
+            blob_name = f"{name}_blob"
+            quoted_blob = '"' + blob_name.replace('"', '""') + '"'
+            has_rows = blob_name in blob_tables and bool(
+                connection.execute(
+                    f"SELECT EXISTS (SELECT 1 FROM {quoted} s JOIN {quoted_blob} b ON b.id = s.id)"
+                ).fetchone()[0]
+            )
+            result[name] = (default_topic, lcm_type, payload_module, codec_id, annotations_map, has_rows)
+        return result
+    finally:
+        connection.close()
+
+
+def stored_lcm_events(database_path, stream_name, limit):
+    quoted = '"' + stream_name.replace('"', '""') + '"'
+    quoted_blob = '"' + f"{stream_name}_blob".replace('"', '""') + '"'
+    connection = sqlite3.connect(str(database_path))
+    try:
+        query = (
+            f"SELECT s.ts, b.data FROM {quoted} s JOIN {quoted_blob} b ON b.id = s.id ORDER BY s.ts, s.id"
+            + (f" LIMIT {int(limit)}" if limit else "")
+        )
+        for seconds, blob in connection.execute(query):
+            yield seconds, stream_name, bytes(blob)
+    finally:
+        connection.close()
+
+
+def make_lcm_passthrough(codec_id, annotations_map):
+    def convert(blob, _seconds):
+        if codec_id == "lz4+lcm":
+            import lz4.frame
+
+            blob = lz4.frame.decompress(blob)
+        if annotations_map is not None:
+            blob = rewrite_annotations_floors(blob, annotations_map)
+        return blob
+
+    return convert
+
+
 def stream_events(store, stream_name, limit):
     for index, observation in enumerate(store.streams[stream_name]):
         if limit and index >= limit:
@@ -292,7 +423,7 @@ def stream_events(store, stream_name, limit):
         yield observation.ts, stream_name, observation
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Convert a dimos memory2 .db recording to a ROS2 .mcap file")
     parser.add_argument("database", help="input recording .db")
     parser.add_argument("-o", "--out", help="output .mcap (default: <input>.mcap)")
@@ -302,7 +433,7 @@ def main():
         "--topics",
         help="json {stream: topic} naming the mcap topic of a stream (default: /<stream>)",
     )
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
 
     database_path = Path(arguments.database).expanduser()
     output_path = Path(arguments.out).expanduser() if arguments.out else database_path.with_suffix(".mcap")
@@ -319,6 +450,7 @@ def main():
     topics = json.loads(arguments.topics) if arguments.topics else {}
     stream_names = arguments.streams.split(",") if arguments.streams else store.list_streams()
     stored_jpeg = jpeg_streams(database_path)
+    saved_lcm = saved_lcm_streams(database_path)
 
     with open(output_path, "wb") as output_file:
         writer = Writer(output_file)
@@ -327,6 +459,21 @@ def main():
         channels = {}
         skipped = []
         for stream_name in stream_names:
+            if stream_name in saved_lcm:
+                default_topic, lcm_type, payload_module, codec_id, annotations_map, has_rows = saved_lcm[stream_name]
+                if not has_rows:
+                    skipped.append(f"{stream_name} (empty)")
+                    continue
+                topic = topics.get(stream_name, default_topic)
+                channel_id = writer.register_channel(
+                    topic=topic,
+                    message_encoding="lcm",
+                    schema_id=0,
+                    metadata={"lcm_type": lcm_type, "dimos.payload_type": payload_module},
+                )
+                channels[stream_name] = (channel_id, make_lcm_passthrough(codec_id, annotations_map), None)
+                print(f"  {stream_name:34s} -> {topic:34s} {lcm_type} (lcm)", flush=True)
+                continue
             if stream_name in stored_jpeg:
                 ros_type, converter = "sensor_msgs/msg/CompressedImage", convert_stored_jpeg
             else:
@@ -356,7 +503,9 @@ def main():
 
         merged = heapq.merge(
             *(
-                stored_jpeg_events(database_path, name, arguments.limit)
+                stored_lcm_events(database_path, name, arguments.limit)
+                if name in saved_lcm
+                else stored_jpeg_events(database_path, name, arguments.limit)
                 if name in stored_jpeg
                 else stream_events(store, name, arguments.limit)
                 for name in channels
@@ -370,8 +519,11 @@ def main():
         for seconds, stream_name, observation in merged:
             channel_id, converter, ros_type = channels[stream_name]
             try:
-                ros_message = converter(observation.data, seconds)
-                payload = typestore.serialize_cdr(ros_message, ros_type)
+                if ros_type is None:
+                    payload = converter(observation, seconds)
+                else:
+                    ros_message = converter(observation.data, seconds)
+                    payload = typestore.serialize_cdr(ros_message, ros_type)
             except Exception as error:
                 failed += 1
                 if failed <= 5:
@@ -387,6 +539,9 @@ def main():
                 print(f"  {written} messages ({written / elapsed:.0f}/s)", flush=True)
 
         writer.finish()
+
+    if callable(getattr(store, "close", None)):
+        store.close()
 
     size_gb = output_path.stat().st_size / 1e9
     print(f"wrote {written} messages ({failed} failed) -> {output_path} [{size_gb:.2f} GB]")
