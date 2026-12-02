@@ -103,6 +103,10 @@ export async function loadPr(ref, { repoPath = null } = {}) {
     const dir = prDirOf(id)
     Deno.mkdirSync(dir, { recursive: true })
     const meta = await gh(["pr", "view", String(id.number), "-R", slug, "--json", prFields])
+    // a merged or closed PR needs nothing: don't spend a fetch, a checkout or any checks on it
+    if (meta.state !== "OPEN" && !Deno.env.get("DTK_PR_CHECK_CLOSED")) {
+        throw new Error(`${slug}#${id.number} is ${meta.state.toLowerCase()}: nothing to check (set DTK_PR_CHECK_CLOSED=1 to check it anyway)`)
+    }
 
     const clone = repoPath ?? findDimosRepo("dimos/core/module.py")
     if (!clone) {
