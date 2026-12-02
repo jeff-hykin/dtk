@@ -324,7 +324,8 @@ def main() -> None:
         for name in mods:
             info = index.info(name)
             if info:
-                out[name] = {"file": info["file"], "inputs": info["inputs"], "outputs": info["outputs"]}
+                _, cls = index.classes[name][0]
+                out[name] = {"file": info["file"], "end": cls.end_lineno, "inputs": info["inputs"], "outputs": info["outputs"]}
         print(json.dumps(out))
         return
     if args[0] == "--scan":
