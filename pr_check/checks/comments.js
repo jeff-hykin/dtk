@@ -2,6 +2,9 @@
 import { isLockfile } from "../context.js"
 
 const commentLine = /^\s*(#(?!!)|\/\/|\/\*|\*(?!\/)|\*\/|--\s)/
+// in these languages `//` and `*` are operators (nix's attrset merge, python's floor division)
+const hashOnlyLine = /^\s*#(?!!)/
+const isHashOnly = (path) => /\.(nix|py|sh|bash|zsh)$/.test(path)
 
 export default {
     id: "comments",
@@ -15,8 +18,9 @@ export default {
             }
             let run = null
             const lines = [...file.added.keys()].sort((a, b) => a - b)
+            const pattern = isHashOnly(file.path) ? hashOnlyLine : commentLine
             for (const line of lines) {
-                const isComment = commentLine.test(file.added.get(line))
+                const isComment = pattern.test(file.added.get(line))
                 if (isComment && run && line === run.end + 1) {
                     run.end = line
                 } else if (isComment) {
