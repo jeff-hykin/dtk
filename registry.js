@@ -272,6 +272,13 @@ export const tools = [
         stdlibOnly: true,
     },
     {
+        name: "restart_module",
+        kind: "python",
+        description: "Restart one module of the running blueprint in place, with new config, without restarting the blueprint",
+        entry: "tools/restart_module.py",
+        needsDimosModule: "dimos/porcelain/dimos.py",
+    },
+    {
         name: "blueprint_graph",
         kind: "python",
         description: "Print a blueprint's module/topic graph as json",
