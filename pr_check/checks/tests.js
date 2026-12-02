@@ -10,6 +10,9 @@ const trivialNumbers = new Set(["0", "1", "2", "-1", "0.0", "1.0"])
 // a timeout of 0 gives up at once: it doesn't wait on the clock
 const isZero = (use) => use.number !== undefined && /^0+(\.0*)?$/.test(String(use.number).replace(/_/g, ""))
 
+// os.path.join(a, b), posixpath.join(...), "sep".join(parts): building a string, not waiting on a thread
+const isPathOrStringJoin = (call, args) => args.filter((arg) => arg.type !== "," && arg.type !== "(" && arg.type !== ")").length !== 1 || /(path|^["'].*["']|\bstr)\.join$/.test(kids(call)[0]?.text ?? "")
+
 function timingUses(fn) {
     const uses = []
     for (const call of findAll(fn, "call")) {
@@ -25,7 +28,7 @@ function timingUses(fn) {
                 if (key && value && timingKeyword.test(key.text)) {
                     uses.push({ kind: "timing_argument", line: lineOf(arg), code: arg.text.slice(0, 80), value })
                 }
-            } else if (["sleep", "wait", "wait_for", "join"].includes(name) && ["integer", "float", "identifier", "attribute"].includes(arg.type)) {
+            } else if (["sleep", "wait", "wait_for", "join"].includes(name) && ["integer", "float", "identifier", "attribute"].includes(arg.type) && !(name === "join" && isPathOrStringJoin(call, args))) {
                 uses.push({ kind: `${name}()`, line: lineOf(arg), code: call.text.slice(0, 80), value: arg })
             }
         }
