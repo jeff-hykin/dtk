@@ -215,6 +215,15 @@ export const tools = [
         withPackages: ["mcap", "rosbags"],
     },
     {
+        name: "data_clocks",
+        kind: "python",
+        description: "Find streams of a memory2 .db that are on another clock and (--fix) move them onto the recording's",
+        entry: "tools/data_clocks.py",
+        formats: ["db"],
+        needsDimosModule: ["dimos/memory2/store/sqlite.py"],
+        withPackages: ["scipy"],
+    },
+    {
         name: "data_add",
         kind: "python",
         description: "Replay a recording through dimos modules and write their outputs back into it",

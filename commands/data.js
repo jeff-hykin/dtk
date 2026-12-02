@@ -460,6 +460,13 @@ export default new Command()
                 }))
             }),
     )
+    .command("clocks", passthrough({
+        name: "clocks",
+        description: "Find streams on another clock (e.g. an offline re-run stamped with its processing time) and, with --fix, move them onto the recording's clock, measured from motion",
+        tool: "data_clocks",
+        accepts: ["db"],
+        argumentsLine: "<recording.db> [--fix]",
+    }))
     .command("add", passthrough({
         name: "add",
         description: "Replay the recording through dimos modules and write their outputs back in",
