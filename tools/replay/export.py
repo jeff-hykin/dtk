@@ -121,6 +121,15 @@ with SqliteStore(path=str(db_path)) as store:
     for role in ("lidar", "odom"):
         if streams[role] not in names:
             raise SystemExit(f"{db_path} has no stream {streams[role]} ({role}); it has {', '.join(sorted(names))}")
+    # streams of one recording on different clocks (an offline re-run stamped with its processing time) never line up
+    import sqlite3
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as raw:
+        spans = {n: raw.execute(f'SELECT min(ts), max(ts) FROM "{n}" WHERE ts > 0').fetchone() for n in names}
+    odom_span = spans[streams["odom"]]
+    off_clock = [n for n, (lo, hi) in spans.items() if lo is not None and (hi < odom_span[0] - 3600 or lo > odom_span[1] + 3600)]
+    if off_clock:
+        log(f"clocks: WARNING {', '.join(sorted(off_clock))} are on another clock than {streams['odom']}; "
+            f"fix the recording with: dtk data clocks {db_path} --fix")
     lidar = getattr(store.streams, streams["lidar"])
     scan_ts = np.array([o.ts for o in lidar.order_by("ts")])
     odom_rows = []

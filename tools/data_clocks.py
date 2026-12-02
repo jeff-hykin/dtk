@@ -139,7 +139,13 @@ def main():
     parser.add_argument("--fix", action="store_true", help="move the off-clock streams onto the recording's clock")
     args = parser.parse_args()
     db = sqlite3.connect(args.recording)
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = '_streams'").fetchone():
+        print(f"{args.recording}: not a memory2 recording (no _streams table)")
+        return 0
     info = streams(db)
+    if not info:
+        print(f"{args.recording}: no non-empty streams")
+        return 0
     on_group, off_groups = split_clocks(info)
     if not off_groups:
         print(f"clocks ok: all {len(info)} non-empty streams share one clock")
