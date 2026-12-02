@@ -9,6 +9,9 @@ description: Fix your OWN PR until it's clean, driven by dtk's agentless PR chec
 (`$DIMOS_PR_DIR` changes the root): a checkout of the head (`head/`), the last output (`output.json`), blueprint
 graphs (`graphs/`), addressed flags, and the exception list.
 
+A PR that went well, to copy: ~/.claude/skills/pr_review_self/good_example_dimsim_zenoh.md (right layer,
+deleted more than it added, fixed findings instead of justifying them, proved on hardware).
+
 ## Output sections
 
 - `summary`: the PR, its head, where its records are, and one word per area.
