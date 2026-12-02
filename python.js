@@ -63,8 +63,14 @@ function hasAnyOf(root, moduleRelativePath) {
 
 export function findDimosRepo(moduleRelativePath) {
     const home = Deno.env.get("HOME") ?? ""
+    // the clone you're standing in, then the usual places
+    const enclosing = []
+    for (let dir = Deno.cwd(); dir && dir !== "/"; dir = dir.replace(/\/[^/]*$/, "") || "/") {
+        enclosing.push(dir)
+    }
     const candidates = [
         Deno.env.get("DIMOS_REPO"),
+        ...enclosing,
         `${home}/repos/dimos`,
         `${home}/repos/dimos2`,
         `${home}/repos/dimos3`,
