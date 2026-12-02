@@ -78,6 +78,9 @@ Clock-based test, Polling, or a rule from this PR's rules file (New dependency, 
 path (the page shows just the file name, linked to the file). A "New message type" item is only for a real new
 type (a new class in dimos/msgs or a new LCM definition); a new topic carrying an existing type is not one.
 
+No narration: never mention reviewers, review rounds, earlier versions, other PRs' history or who asked for
+what (except "because Jeff asked for it"). Each item states the break and its reason as they stand now.
+
 Never write what the PR does NOT do ("no core edits", "Modules: no stream changes"). Leave out the Modules block
 when no module changed. With no breaks at all, the list is the summary line plus "No exceptions."
 
@@ -105,6 +108,8 @@ Judge only the text. Flag every line that:
   break): delete it.
 - Doesn't read "<Guideline>: I needed to <the avoided thing> ... because <reason>" (or "because Jeff asked for
   it"), e.g. it describes what the code does instead of why the PR had to bend the rule.
+- Narrates: mentions a reviewer, a review round, an earlier version, or who asked for something (other than
+  "because Jeff asked for it"). Rewrite it as the reason itself.
 - Lists a test whose passing run doesn't depend on the clock (its waits end on an event or have no limit):
   delete it.
 - Writes a file without its path, or names a "New message type" item that doesn't start with the type's name, or
