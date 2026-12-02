@@ -298,9 +298,11 @@ still run. Each PR gets `/tmp/dimos/prs/<number>/` (`$DIMOS_PR_DIR`): a checkout
 blueprint graphs, flags marked addressed, and its exception list with the reviewer's verdict
 (`--exception-review pass|fail`).
 
-Checkers live one per file in `pr_check/checks/`, listed in `pr_check/checks.js`; the `pr_check_add_check` skill
-says how to add one. More can come from other folders through dtk's config, `~/.config/dtk/config.json`
-(`$DTK_CONFIG`; `dtk config` shows it): `{"pr_check": {"checkers": ["~/my_checkers/"], "disabled": ["frame_names"]}}`.
+Checkers live in the team's dimstack repo, `verifiers/pr_check/`, one file each, so anyone can add one; dtk clones
+dimstack into its cache the first time (it's private: `gh auth login`). dtk's config,
+`~/.config/dtk/config.json` (`$DTK_CONFIG`; `dtk config` shows it), can point at your own clone
+(`"dimstack": "~/repos/dimstack"`), use other folders (`"pr_check": {"checkers": [...]}`), or turn checkers off
+(`"pr_check": {"disabled": ["frame_names"]}`). The `pr_check_add_check` skill says how to write one.
 
 ### Claude Code skills
 
@@ -322,7 +324,8 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 - `pr_check_add_check`: how to add a checker to `dtk pr_check`.
 - `dimos_messages`: rules for stream message types (reuse first; never carry other data in `seq`/`frame_id`).
 
-Each skill is one file, `skills/<name>/SKILL.md`; a new one also needs its name in `commands/skills.js`.
+The skills live in dimstack (`skills/jeff-hykin/`); `dtk skills install` pulls dimstack and copies them. A new one
+also needs its name in `commands/skills.js`.
 >>>>>>> jeff/feat/skills
 
 ### Managing what is downloaded

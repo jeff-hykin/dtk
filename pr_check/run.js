@@ -5,9 +5,21 @@ import * as context from "./context.js"
 import * as python from "./python_ast.js"
 import * as rust from "./rust_ast.js"
 import { loadPr, parsePrRef, prDirOf } from "./context.js"
+import { toolsByName } from "../registry.js"
+import { ensureDownloaded } from "../tool_store.js"
 
-// handed to every checker, so one kept outside dtk (dimstack) needs no imports
-const helpers = { $, context, python, rust }
+// handed to every checker (they live in dimstack), so a checker file imports nothing
+const helpers = {
+    $,
+    context,
+    python,
+    rust,
+    dtk: {
+        blueprintGraphScript: async () => await ensureDownloaded(toolsByName["blueprint_graph"]),
+        graphPageTemplate: async () => await (await fetch(new URL("../graph/index.html", import.meta.url))).text(),
+        rustDeadCodeJob: new URL("./rust_dead_code.js", import.meta.url).href,
+    },
+}
 import { toolWorks } from "./tools.js"
 
 export const sections = ["summary", "github", "skills", "context", "messages", "exception_list", "checks", "errors"]

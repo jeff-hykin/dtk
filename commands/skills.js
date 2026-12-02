@@ -1,7 +1,7 @@
 import { Command } from "jsr:@cliffy/command@1.0.0-rc.7"
 import $ from "jsr:@david/dax@0.42.0"
 import { DtkError } from "../errors.js"
-import { dimstackPath } from "../config.js"
+import { dimstack } from "../config.js"
 import { dim } from "../style.js"
 
 // Claude Code skills dtk installs, from the team's dimstack repo (skills/<author>/<name>/)
@@ -14,27 +14,6 @@ const skills = {
     dimos_messages: "skills/jeff-hykin/dimos_messages",
 }
 const skillsDir = `${Deno.env.get("HOME")}/.claude/skills`
-
-/** Clones dimstack the first time (it's private: needs `gh auth login`), pulls it after. */
-async function dimstack({ pull }) {
-    const path = dimstackPath()
-    try {
-        Deno.statSync(`${path}/.git`)
-    } catch {
-        const cloned = await $`gh repo clone dimensionalOS/dimstack ${path} -- -q`.noThrow()
-        if (cloned.code !== 0) {
-            throw new DtkError(`dtk: couldn't clone dimensionalOS/dimstack (private: \`gh auth login\` with access to dimensionalOS)`)
-        }
-        return path
-    }
-    if (pull) {
-        const pulled = await $`git -C ${path} pull -q --ff-only`.quiet().noThrow()
-        if (pulled.code !== 0) {
-            console.error(dim(`dtk: couldn't update ${path} (local changes?); using it as it is`))
-        }
-    }
-    return path
-}
 
 const read = (path) => {
     try {
