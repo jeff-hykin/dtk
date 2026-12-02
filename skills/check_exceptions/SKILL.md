@@ -37,7 +37,8 @@ An item exists only when the PR does something a guideline below says to avoid. 
 says why the PR needed it anyway: "I needed to <the thing we avoid> because <reason>". Something that bends no
 guideline is not an item, however interesting (a GPU flag, a test that no longer uses the clock, a design
 choice). The only items with no reason are ones Jeff explicitly asked for: "because Jeff asked for it".
-Keep each item short, in plain words a non-engineer could follow.
+Keep each item short, in plain words a non-engineer could follow: a summary, not an inventory. The diff holds
+the details, so don't list every package, file, setting or test an item covers.
 
 1. **Dead code**: none. Code that is never called but is needed in a non-obvious way (e.g. Python pickling)
    is listed.
