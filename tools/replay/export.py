@@ -188,9 +188,13 @@ with SqliteStore(path=str(db_path)) as store:
     # AprilTag sightings (the `april_tags` stream only), in odometry world as the GSC scorer's tag_spread() places them
     tag_rows = None
     if "april_tags" in names:
-        mount = static_chain(tf_edges(store, log), sensor, "camera_optical")
+        # the camera the sightings were made in: their own frame, else the camera_info stream's, else dimos' default name
+        first = next(iter(store.stream("april_tags").order_by("ts")), None)
+        info = next(iter(store.stream("camera_info").order_by("ts")), None) if "camera_info" in names else None
+        camera = (first and first.data.frame_id) or (info and info.data.frame_id) or "camera_optical"
+        mount = static_chain(tf_edges(store, log), sensor, camera)
         if mount is None:
-            log(f"tags: no tf chain {sensor} -> camera_optical; not drawing the april_tags")
+            log(f"tags: no tf chain {sensor} -> {camera}; not drawing the april_tags")
         else:
             rows = [(o.ts, int(o.tags["marker_id"]), o.data.position) for o in store.stream("april_tags").order_by("ts")]
             tag_rows = (np.array([r[0] for r in rows]), np.array([r[1] for r in rows], int), np.array([[p.x, p.y, p.z] for _, _, p in rows]))
