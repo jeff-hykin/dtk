@@ -7,6 +7,8 @@ const timingCalls = /^(sleep|wait|wait_for|wait_until|poll|poll_until|until|retr
 const timingKeyword = /timeout|interval|delay|deadline|period|poll|retries|retry|backoff|wait|_hz$|^hz$|rate|seconds|_s$|_ms$/i
 const clockReads = /^(time|monotonic|perf_counter)$/
 const trivialNumbers = new Set(["0", "1", "2", "-1", "0.0", "1.0"])
+// a timeout of 0 gives up at once: it doesn't wait on the clock
+const isZero = (use) => use.number !== undefined && /^0+(\.0*)?$/.test(String(use.number).replace(/_/g, ""))
 
 function timingUses(fn) {
     const uses = []
@@ -66,6 +68,7 @@ async function rustTests(pr, tests, flags) {
                     timing.push({ ...use, source: "expression" })
                 }
             }
+            timing.splice(0, timing.length, ...timing.filter((use) => !isZero(use)))
             const magicNumbers = findAll(fn, ["integer_literal", "float_literal"])
                 .filter((number) => !trivialNumbers.has(number.text.replace(/_/g, "")) && !ancestor(number, "index_expression"))
                 .map((number) => ({ line: lineOf(number), number: number.text }))
@@ -126,6 +129,7 @@ export default {
                     }
                     return { ...use, source: "expression" }
                 })
+                timing.splice(0, timing.length, ...timing.filter((use) => !isZero(use)))
                 const magicNumbers = findAll(fn, ["integer", "float"])
                     .filter((number) => !trivialNumbers.has(number.text) && !ancestor(number, "subscript"))
                     .map((number) => ({ line: lineOf(number), number: number.text }))

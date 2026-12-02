@@ -54,8 +54,8 @@ Keep each item short, in plain words a non-engineer could follow.
    passing run depends on the clock (a sleep, or a timeout that could expire on a slow machine): wait on an
    event (process exits, pipe closes) instead. Testing that a timeout fires is not a reason for a short
    hardcoded one. Mocked lidars/cameras don't test the sensor: flag meaningless hardware tests. List only the
-   tests that still depend on the clock; a test whose waits all end on an event, or have no limit, is fine
-   and is NOT listed.
+   tests that still depend on the clock; a test whose waits all end on an event, have no limit, or have a
+   limit of 0 (it gives up at once) is fine and is NOT listed.
 7. **Polling in modules** (especially hardware or high-rate ones): avoid. List every place that still polls,
    with why it can't be avoided.
 8. **This PR's own rules** from pr_check (its `rulesPath`: new dependencies, new outputs, ...): each one listed
