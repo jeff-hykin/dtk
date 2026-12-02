@@ -330,6 +330,7 @@ export async function runTool(tool, args) {
             startPaths,
             needsDimosModule: tool.needsDimosModule ?? null,
             withPackages: tool.withPackages ?? [],
+            stdlibOnly: tool.stdlibOnly ?? false,
             verbose: Deno.env.get("DTK_VERBOSE") === "1",
         })
     }

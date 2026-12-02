@@ -136,6 +136,7 @@ export async function runPython({
     module = null,
     verbose = false,
     capture = false,
+    stdlibOnly = false,
 }) {
     if (!uvIsInstalled()) {
         throw new DtkError(
@@ -143,7 +144,8 @@ export async function runPython({
             "     curl -LsSf https://astral.sh/uv/install.sh | sh",
         )
     }
-    const { root, why } = resolveProject({ startPaths, needsDimosModule })
+    // a script that imports only the standard library needs no project environment (syncing one is gigabytes)
+    const { root, why } = stdlibOnly ? { root: null, why: "standard library only" } : resolveProject({ startPaths, needsDimosModule })
     if (verbose) {
         console.error(`dtk: python project ${root ?? "(none)"} — ${why}`)
     }

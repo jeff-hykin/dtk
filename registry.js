@@ -259,8 +259,8 @@ export const tools = [
         kind: "python",
         description: "A dimos module's streams, rpcs, child processes and file I/O (from source), and a scan for streams that won't connect",
         entry: "tools/mod_info.py",
-        // it only parses the source (stdlib ast); this just picks the checkout's python
-        needsDimosModule: "dimos/core/module.py",
+        // it only parses the source (stdlib ast), so it runs on any python, with no project environment
+        stdlibOnly: true,
     },
     {
         name: "blueprint_graph",
