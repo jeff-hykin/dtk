@@ -1,4 +1,6 @@
 // Blueprints the PR adds or changes: read at the PR head, drawn, and checked for wiring mistakes the PR introduces.
+import { toolsByName } from "../../registry.js"
+import { ensureDownloaded } from "../../tool_store.js"
 import $ from "jsr:@david/dax@0.42.0"
 import { isTest } from "../context.js"
 
@@ -79,7 +81,8 @@ export default {
         const checked = []
         const errors = []
         const flags = []
-        const graphScript = new URL("../../tools/blueprint_graph.py", import.meta.url).pathname
+        // a dtk installed from its URL has no local tools/: fetch the script like every other dtk tool
+        const graphScript = await ensureDownloaded(toolsByName.blueprint_graph)
         const pageTemplate = await (await fetch(new URL("../../graph/index.html", import.meta.url))).text()
         Deno.mkdirSync(`${pr.dir}/graphs`, { recursive: true })
         // the dimos checkout's environment, importing the given checkout's source first
