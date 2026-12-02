@@ -5,7 +5,8 @@
 NAME is an instance name (e.g. go2connection, robot0/go2connection) or a class name (GO2Connection).
 field=value pairs are merged over the module's config (values are parsed as JSON when they can be, else kept as text).
 The module's source file is reloaded first, so code edits apply too; --no-reload skips that.
-Python modules only: dimos can't restart a native (Rust/C++) module in place yet.
+Native (Rust/C++) modules too: their binary is relaunched with the new config; pass auto_build=true when the
+native source changed so it rebuilds. Docker-deployed modules can't be restarted in place.
 """
 
 import json
