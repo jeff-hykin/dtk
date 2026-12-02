@@ -7,7 +7,7 @@ export default {
     id: "hygiene",
     title: "print(), env vars, TODOs, new dependencies, big files",
     tools: ["git"],
-    run(pr) {
+    async run(pr) {
         const prints = []
         const envReads = []
         const todos = []
@@ -15,7 +15,13 @@ export default {
         const bigFiles = []
         for (const file of pr.files) {
             if (manifests.test(file.path)) {
+                // a line the PR only edited (a comment, a version) names a package the base already had
+                const baseText = await pr.readBase(file.path)
                 for (const [line, text] of file.added) {
+                    const name = text.match(/^\s*["']?([\w@./-]+?)["']?(\s*[=:<>~^!;[ ]|["',]|$)/)?.[1]
+                    if (name && new RegExp(`(^|["'\\s])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(["'\\s=:<>~^!;[]|$)`, "m").test(baseText)) {
+                        continue
+                    }
                     if (/^\s*["']?[\w@./-]+["']?\s*[=:]|^\s*"[^"]+[<>=~^]/.test(text) && !/^\s*(#|\/\/|\[)/.test(text)) {
                         dependencies.push({ file: file.path, line, text: text.trim() })
                     }
