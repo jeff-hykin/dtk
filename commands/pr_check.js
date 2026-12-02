@@ -40,7 +40,7 @@ export default new Command()
         if (options.tools) {
             for (const [name, tool] of Object.entries(tools)) {
                 const works = await toolWorks(name)
-                console.log(`${works === true ? "ok  " : "FAIL"} ${name.padEnd(6)} ${works === true ? tool.why : works}`)
+                console.log(`${works === true ? "ok  " : tool.optional ? "skip" : "FAIL"} ${name.padEnd(6)} ${works === true ? tool.why : tool.optional ? `not installed (optional: ${tool.optional})` : works}`)
             }
             return
         }
