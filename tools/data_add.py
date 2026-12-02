@@ -29,6 +29,7 @@ stream dropped. Nothing is destroyed before its replacement is written.
 from __future__ import annotations
 
 import argparse
+import heapq
 import importlib
 import importlib.util
 import json
@@ -421,34 +422,46 @@ def main() -> None:
 
             module.start()
 
-        replay = store.replay(
-            speed=arguments.speed,
-            seek=arguments.seek,
-            duration=arguments.duration,
-        )
-        finished = []
+        # one chronological timeline over every input stream, paced at --speed (dimos' store has no replay() any more)
+        sources = {}
         for (index, stream), (source, transport, remappings) in publishers.items():
-            done = threading.Event()
-            finished.append(done)
-
-            sent = {"count": 0}
-
-            # A ReplayStream's observable emits the decoded payload itself, not an
-            # Observation wrapping it.
-            def send(payload, transport=transport, remappings=remappings, sent=sent):
-                if isinstance(getattr(payload, "ts", None), float):
-                    clock["data"], clock["wall"] = payload.ts, time.monotonic()
+            sources.setdefault(source, []).append((transport, remappings))
+        firsts = []
+        for name in sources:
+            rows = iter(store.stream(name).order_by("ts"))
+            first = next(rows, None)
+            rows.close()
+            if first is not None:
+                firsts.append(first.ts)
+        if not firsts:
+            sys.exit("the input streams are empty")
+        begin = min(firsts) + (arguments.seek or 0.0)
+        end = begin + arguments.duration if arguments.duration else float("inf")
+        readers = {name: iter(store.stream(name).order_by("ts")) for name in sources}
+        timeline = heapq.merge(*[((o.ts, name, o) for o in rows) for name, rows in readers.items()], key=lambda item: item[0])
+        sent = {name: 0 for name in sources}
+        for name in sources:
+            print(f"  replaying {name} at {arguments.speed}x")
+        wall_begin = time.monotonic()
+        for ts, name, observation in timeline:
+            if ts < begin:
+                continue
+            if ts > end:
+                break
+            wait = wall_begin + (ts - begin) / arguments.speed - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            payload = observation.data
+            if isinstance(getattr(payload, "ts", None), float):
+                clock["data"], clock["wall"] = payload.ts, time.monotonic()
+            for transport, remappings in sources[name]:
                 transport.publish(remap_frame(payload, remappings))
-                sent["count"] += 1
-                if sent["count"] % 50 == 0:
-                    print(f"    sent {sent['count']:,}")
-
-            replay.stream(source).observable().subscribe(
-                on_next=send,
-                on_error=lambda error, done=done: (print(f"replay error: {error}"), done.set()),
-                on_completed=done.set,
-            )
-            print(f"  replaying {source} at {arguments.speed}x")
+            sent[name] += 1
+            if sent[name] % 50 == 0:
+                print(f"    {name}: sent {sent[name]:,}")
+        for rows in readers.values():
+            rows.close()
+        finished = []
 
         # A bounded wait: a replay that never completes -- a source that stalls, a
         # subscription that never fires on_completed -- must not hang the command
