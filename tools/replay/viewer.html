@@ -34,8 +34,29 @@ button, select { font: inherit; color: var(--ink); background: var(--bg); border
 button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 label { white-space: nowrap; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; }
-.scrub { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
-.scrub input { flex: 1; min-width: 0; }
+.scrub { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.scrub input { flex: 1 1 160px; min-width: 0; }
+/* the replay's controls: small labelled groups that wrap */
+.groups { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: stretch; }
+.groups fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; max-width: 100%; margin: 0; padding: 4px 10px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.groups legend { padding: 0 4px; font: 600 10.5px/1.2 system-ui, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button.on { position: relative; background: color-mix(in srgb, var(--accent) 14%, var(--bg)); }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* toggle switch: a real checkbox with role=switch, drawn as a pill */
+.switch { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+.switch input { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 30px; height: 18px; margin: 0; border-radius: 999px; background: color-mix(in srgb, var(--muted) 45%, transparent); cursor: pointer; transition: background 0.15s; }
+.switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.35); transition: transform 0.15s; }
+.switch input:checked { background: var(--accent); }
+.switch input:checked::before { transform: translateX(12px); }
+.switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
+.switch input:disabled { cursor: not-allowed; }
+.item { display: inline-flex; align-items: center; }
+.item .help { margin-left: 3px; }
 .time { font-variant-numeric: tabular-nums; min-width: 9ch; text-align: right; color: var(--muted); }
 .maps { display: flex; gap: 10px; flex-wrap: wrap; }
 .map { flex: 1 1 380px; min-width: 0; position: relative; }
@@ -288,7 +309,7 @@ const STAGES = [
 class Recording {
     constructor(info) {
         this.info = info
-        this.t = 0; this.playing = false; this.speed = 30
+        this.t = 0; this.playing = false; this.speed = 30; this.follow = false
         this.show = { mode: innerWidth > 900 ? "both" : "gsc", gt: false, edges: true, path: true, plan: true, tags: true, found: false, icp: false, uninformative: false, confidence: false, edgeMemory: 120 }
         this.view = null; this.selected = null
         // everything under the label folds away; open by default
@@ -344,12 +365,17 @@ class Recording {
     build() {
         const meta = this.meta, el = this.body
         el.querySelector("p").remove()
-        const toggle = (label, key, disabled = false) => {
-            const box = $("input", { type: "checkbox" })
+        this.switches = {}
+        // swatch: the colour the layer is drawn in, before its label
+        const toggle = (label, key, disabled = false, swatch = null) => {
+            const box = $("input", { type: "checkbox", role: "switch" })
             box.checked = this.show[key] && !disabled; box.disabled = disabled
             box.onchange = () => { this.show[key] = box.checked; this.draw() }
-            return $("span", {}, $("label", { title: disabled ? "no data for this recording" : "" }, box, ` ${label}`), TIPS[`cb_${key}`] ? help(`cb_${key}`) : null)
+            this.switches[key] = box
+            return $("span", { class: "item" }, $("label", { class: "switch", title: disabled ? "no data for this recording" : "" }, box,
+                swatch ? $("span", {}, $("span", { class: "sw", style: `background: ${swatch}` }), label) : label), TIPS[`cb_${key}`] ? help(`cb_${key}`) : null)
         }
+        const group = (title, ...kids) => $("fieldset", {}, $("legend", {}, title), ...kids)
         // how long a loop edge stays drawn after its newest change (committed / rejected / applied), fading out over it
         const edgeMemory = $("select", { "aria-label": "loop edges shown", title: "loop edges and candidates fade out this long after their newest change" },
             ...[[30, "edges: last 30 s"], [120, "edges: last 2 min"], [600, "edges: last 10 min"], [0, "edges: all"]].map(([v, label]) => $("option", { value: v }, label)))
@@ -361,18 +387,22 @@ class Recording {
         })
         this.modeButtons = modeButtons
         const hasPlan = Object.values(this.methods).some(m => m.plan)
-        el.append($("div", { class: "controls" }, ...modeButtons,
-            toggle("GT map", "gt", !meta.gt),
-            ...STAGES.map(([key, label]) => toggle(label, key, !(meta.loops && meta.loops.diag))), toggle("committed / applied", "edges"), edgeMemory, toggle("trajectory", "path"), toggle("planner path", "plan", !hasPlan),
-            toggle("AprilTags", "tags", !Object.values(this.methods).some(m => (m.meta.tags || []).length)),
-            $("span", { class: "muted" }, meta.gt ? `GT: ${meta.gt}` : "no GT")))
+        el.append($("div", { class: "groups" },
+            group("View", $("span", { class: "seg", role: "group", "aria-label": "which map" }, ...modeButtons)),
+            group("Layers", toggle("GT map", "gt", !meta.gt), toggle("trajectory", "path"), toggle("planner path", "plan", !hasPlan),
+                toggle("AprilTags", "tags", !Object.values(this.methods).some(m => (m.meta.tags || []).length)),
+                $("span", { class: "muted" }, meta.gt ? `GT: ${meta.gt}` : "no GT")),
+            group("Loop candidates", ...STAGES.map(([key, label, color]) => toggle(label, key, !(meta.loops && meta.loops.diag), color))),
+            group("Loops", toggle("committed / applied", "edges"), edgeMemory)))
         this.slider = $("input", { type: "range", min: 0, max: meta.duration_s, step: 0.1, value: this.t, "aria-label": "time" })
         this.slider.oninput = () => { const v = +this.slider.value; this.t = v >= this.meta.duration_s - 0.1 ? this.meta.duration_s : v; this.draw() }  // the last step snaps to the true end
         this.timeLabel = $("span", { class: "time" })
         this.playButton = $("button", { onclick: () => this.togglePlay() }, "▶ Play")
-        const speed = $("select", { "aria-label": "speed" }, ...[10, 30, 100, 300].map(s => $("option", { value: s }, `${s}×`)))
-        speed.value = this.speed; speed.onchange = () => { this.speed = +speed.value }
-        el.append($("div", { class: "scrub" }, this.playButton, this.slider, this.timeLabel, speed))
+        const speed = $("select", { "aria-label": "speed" }, ...[0.1, 1, 10, 30, 100, 300].map(s => $("option", { value: s }, `${s}×`)))
+        speed.value = this.speed; speed.onchange = () => { this.speed = +speed.value; this.draw() }
+        // follow the robot: keeps the zoom, recentres every frame on the robot
+        this.followButton = $("button", { "aria-pressed": "false", title: "keep the robot centred (keeps the zoom; dragging the map stops it)", onclick: () => this.setFollow(!this.follow) }, "⌖ Follow robot")
+        el.append($("div", { class: "scrub" }, this.playButton, this.followButton, this.slider, this.timeLabel, speed))
         this.panels = {}
         const maps = $("div", { class: "maps" })
         for (const key of Object.keys(this.methods)) {
@@ -415,7 +445,7 @@ class Recording {
         const q = new URLSearchParams(location.hash.slice(1))
         if (q.get("rec") && q.get("rec") !== this.info.name) { return }
         if (q.has("mode") && this.panels[q.get("mode")] || q.get("mode") === "both") { this.show.mode = q.get("mode"); this.layout() }
-        if (q.has("gt") && this.meta.gt) { this.show.gt = q.get("gt") === "1"; this.el.querySelectorAll(".controls input")[0].checked = this.show.gt }
+        if (q.has("gt") && this.meta.gt) { this.show.gt = q.get("gt") === "1"; this.switches.gt.checked = this.show.gt }
         if (q.has("t")) { this.t = Math.min(this.meta.duration_s, +q.get("t")); this.slider.value = this.t }
         this.draw()
         if (q.has("loop") && this.loopDetails) {
@@ -500,6 +530,7 @@ class Recording {
             if (pointers.size === 1) {
                 const s = scale()
                 this.view.cx -= (ev.clientX - last[0]) * s; this.view.cy += (ev.clientY - last[1]) * s
+                if (this.follow && (ev.clientX !== last[0] || ev.clientY !== last[1])) { this.setFollow(false) }  // a manual pan ends following
                 pointers.set(ev.pointerId, [ev.clientX, ev.clientY])
                 this.draw()
             } else if (pointers.size === 2) {
@@ -511,16 +542,24 @@ class Recording {
         })
         const lift = ev => { pointers.delete(ev.pointerId); pinch = null }
         canvas.addEventListener("pointerup", lift); canvas.addEventListener("pointercancel", lift)
-        canvas.addEventListener("dblclick", () => { this.fitView(); this.draw() })
+        canvas.addEventListener("dblclick", () => { this.setFollow(false); this.fitView(); this.draw() })
+    }
+    setFollow(on) {
+        this.follow = on
+        this.followButton.classList.toggle("on", on); this.followButton.setAttribute("aria-pressed", String(on))
+        this.draw()
     }
     togglePlay() {
         this.playing = !this.playing
         this.playButton.textContent = this.playing ? "❚❚ Pause" : "▶ Play"
         if (!this.playing) { return }
         if (this.t >= this.meta.duration_s - 0.1) { this.t = 0 }
+        // a pause then play within one frame must not leave the old loop running too
         let last = performance.now()
+        const run = this.playRun = (this.playRun || 0) + 1
         const step = now => {
-            if (!this.playing) { return }
+            if (!this.playing || run !== this.playRun) { return }
+            // t keeps the exact advance; only the slider rounds to its 0.1 s step (a 0.1x frame moves ~2 ms)
             this.t = Math.min(this.meta.duration_s, this.t + (now - last) / 1000 * this.speed); last = now
             this.slider.value = this.t
             this.draw()
@@ -538,7 +577,12 @@ class Recording {
     draw() {
         if (!this.methods) { return }
         if (!this.view) { this.fitView() }
-        this.timeLabel.textContent = `${clock(this.t)} / ${clock(this.meta.duration_s)}`
+        // below 10x the label shows tenths, so slow playback visibly moves
+        this.timeLabel.textContent = `${this.speed < 10 ? `${clock(this.t)}.${Math.floor(this.t * 10) % 10}` : clock(this.t)} / ${clock(this.meta.duration_s)}`
+        // following: centre on the first shown map's robot (the arrow drawMap draws), zoom unchanged
+        const shown = this.follow && Object.keys(this.methods).find(key => this.panels[key].panel.style.display !== "none" && this.panels[key].canvas.clientWidth)
+        const pose = shown && this.robotPose(this.methods[shown].belief(this.t).correction, this.t, false)
+        if (pose) { this.view.cx = pose[0]; this.view.cy = pose[1] }
         const colors = Object.fromEntries(["gsc", "ivan", "gt", "edge-ok", "edge-bad", "edge-other", "robot", "plan", "map-bg", "muted"].map(k => [k, css(`--${k}`)]))
         const status = []
         for (const [key, m] of Object.entries(this.methods)) {
