@@ -69,6 +69,29 @@ class Side:
         self.state_ts = np.array([s[0] for s in self.states])
         self.start, self.xy = decode_points(b64(folder / m["points"]), m["keyframes"], m.get("point_fields", 2))
         self.tags = m.get("tags") or []
+        # the prior map (pgo-eval --premap): beside the live map until placed, then at its newest solve
+        self.premap = m.get("premap")
+        if self.premap:
+            p = self.premap
+            self.premap_states = decode_states(b64(folder / p["states"]), p["xy_scale"])
+            self.premap_state_ts = np.array([x[0] for x in self.premap_states])
+            self.premap_start, self.premap_xy = decode_points(b64(folder / p["points"]), p["keyframes"], 3)
+            self.premap_side = np.array(p["own"]) + np.array([p["side"][0], p["side"][1], 0.0])
+
+    def premap_at(self, t):
+        """(premap keyframe poses at t, whether placed), None without a premap."""
+        if not self.premap:
+            return None
+        si = int(np.searchsorted(self.premap_state_ts, t, "right")) - 1
+        return (self.premap_states[si][1], True) if si >= 0 else (self.premap_side, False)
+
+    def premap_cloud(self, poses):
+        out = []
+        for i, p in enumerate(poses):
+            local = self.premap_xy[self.premap_start[i]:self.premap_start[i + 1]]
+            c, s = np.cos(p[2]), np.sin(p[2])
+            out.append(np.stack([p[0] + c * local[:, 0] - s * local[:, 1], p[1] + s * local[:, 0] + c * local[:, 1]], 1))
+        return np.concatenate(out) if out else np.zeros((0, 2))
 
     def tag_positions(self, t, poses, correction):
         """[(marker_id, x, y)] of the sightings made by t, each through its keyframe's pose as shown at t."""
@@ -159,6 +182,22 @@ def render(folder, meta, sides, labels, t, why, path):
             g = np.array([p[:2] if p else [np.nan, np.nan] for p in gt[:len(poses)]])
             ax.plot(g[:, 0], g[:, 1], color="#868e96", lw=0.8, label="GT")
         ax.plot(poses[:, 0], poses[:, 1], color="#212529", lw=0.7, label="trajectory")
+        premap = side.premap_at(t)
+        premap_extent = None
+        if premap is not None:
+            premap_poses, placed = premap
+            pc = side.premap_cloud(premap_poses)
+            ax.scatter(pc[:, 0], pc[:, 1], s=0.6, alpha=0.35 if placed else 0.6, linewidths=0, c="#0b7285")
+            ax.plot(premap_poses[:, 0], premap_poses[:, 1], color="#0b7285", lw=0.6)
+            outcome_colors = {"hypothesis": "#e8a317", "anchor": "#2b8a3e", "accepted": "#2b8a3e", "yank_reject": "#c92a2a"}
+            for ts, s_, t_, code, _ in side.premap["events"]:
+                outcome = side.premap["outcomes"][code]
+                if ts > t or s_ >= len(poses) or outcome not in outcome_colors or (outcome != "anchor" and t - ts > 120):
+                    continue
+                ax.plot([poses[s_, 0], premap_poses[t_, 0]], [poses[s_, 1], premap_poses[t_, 1]], color=outcome_colors[outcome], lw=0.6, alpha=0.6)
+            ax.text(0.01, 0.99, f"prior map {side.premap['name']}: " + (f"placed at {clock(side.premap['placed_s'])}, overlaid" if placed else "not placed (beside)"),
+                    transform=ax.transAxes, va="top", fontsize=8, color="#0b7285")
+            premap_extent = np.stack([pc.min(0), pc.max(0)]) if len(pc) else None
         for s_, t_, _, final, _, ev, *_ in ([] if args.no_edges else side.m.get("edges") or []):
             if s_ >= len(poses) or t_ >= len(poses):
                 continue
@@ -201,6 +240,8 @@ def render(folder, meta, sides, labels, t, why, path):
             # the trajectory and the robot always in view, whatever the cloud's outliers
             track = np.vstack([poses[:, :2], robot[None, :2]])
             bounds.append(np.stack([np.minimum(lo_hi[0], track.min(0)), np.maximum(lo_hi[1], track.max(0))]))
+            if premap_extent is not None:
+                bounds.append(premap_extent)
     if bounds:
         lo, hi = np.min([b[0] for b in bounds], 0), np.max([b[1] for b in bounds], 0)
         for ax in axes[0]:

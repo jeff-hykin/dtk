@@ -9,19 +9,19 @@
 :root {
     --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1f22; --muted: #6a6f76; --line: #d9dbde; --accent: #2f6fdf;
     --gsc: #d9480f; --ivan: #1971c2; --gt: #2b2f36; --edge-ok: #2b8a3e; --edge-bad: #c92a2a; --edge-other: #e8a317;
-    --robot: #111111; --plan: #8f3fd1; --src: #e8590c; --tgt: #1c7ed6; --map-bg: #ffffff;
+    --robot: #111111; --plan: #8f3fd1; --premap: #0b7285; --src: #e8590c; --tgt: #1c7ed6; --map-bg: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
         --bg: #131517; --panel: #1c1f22; --ink: #e6e8ea; --muted: #9aa1a9; --line: #33383d; --accent: #6ea8ff;
         --gsc: #ff8a4c; --ivan: #4dabf7; --gt: #f1f3f5; --edge-ok: #51cf66; --edge-bad: #ff6b6b; --edge-other: #ffd43b;
-        --robot: #f1f3f5; --plan: #c084fc; --src: #ff922b; --tgt: #4dabf7; --map-bg: #101214;
+        --robot: #f1f3f5; --plan: #c084fc; --premap: #3bc9db; --src: #ff922b; --tgt: #4dabf7; --map-bg: #101214;
     }
 }
 :root[data-theme="dark"] {
     --bg: #131517; --panel: #1c1f22; --ink: #e6e8ea; --muted: #9aa1a9; --line: #33383d; --accent: #6ea8ff;
     --gsc: #ff8a4c; --ivan: #4dabf7; --gt: #f1f3f5; --edge-ok: #51cf66; --edge-bad: #ff6b6b; --edge-other: #ffd43b;
-    --robot: #f1f3f5; --plan: #c084fc; --src: #ff922b; --tgt: #4dabf7; --map-bg: #101214;
+    --robot: #f1f3f5; --plan: #c084fc; --premap: #3bc9db; --src: #ff922b; --tgt: #4dabf7; --map-bg: #101214;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, -apple-system, sans-serif; }
@@ -310,7 +310,7 @@ class Recording {
     constructor(info) {
         this.info = info
         this.t = 0; this.playing = false; this.speed = 30; this.follow = false
-        this.show = { mode: innerWidth > 900 ? "both" : "gsc", gt: false, edges: true, path: true, plan: true, tags: true, found: false, icp: false, uninformative: false, confidence: false, edgeMemory: 120 }
+        this.show = { mode: innerWidth > 900 ? "both" : "gsc", premap: true, crossMap: true, gt: false, edges: true, path: true, plan: true, tags: true, found: false, icp: false, uninformative: false, confidence: false, edgeMemory: 120 }
         this.view = null; this.selected = null
         // everything under the label folds away; open by default
         this.body = $("details", { class: "rec", open: "" }, $("summary", {}, $("h2", {}, info.label)), $("p", { class: "muted" }, "loading…"))
@@ -349,6 +349,14 @@ class Recording {
             for (const [key, m] of Object.entries(meta.methods)) {
                 const [sb, pb] = await Promise.all([fetchB64(base + m.states), fetchB64(base + m.points)])
                 this.methods[key] = new Method(key, m, decodeStates(sb, m.xy_scale), decodePoints(pb, m.keyframes, m.point_fields || 2))
+                if (m.premap) {
+                    // the prior map a run relocalized against: its keyframes beside the live map until placed, then its solved poses
+                    const P = m.premap, [ppb, psb] = await Promise.all([fetchB64(base + P.points), fetchB64(base + P.states)])
+                    const side = new Float32Array(3 * P.keyframes)
+                    P.own.forEach(([x, y, yaw], i) => { side[3 * i] = x + P.side[0]; side[3 * i + 1] = y + P.side[1]; side[3 * i + 2] = yaw })
+                    const states = decodeStates(psb, P.xy_scale)
+                    this.methods[key].premap = { meta: P, points: decodePoints(ppb, P.keyframes, 3), side, states, stateTs: states.map(x => x.ts) }
+                }
             }
             for (const [key, file] of Object.entries(meta.plan || {})) {
                 try { if (this.methods[key]) { this.methods[key].plan = JSON.parse(await fetchText(base + file)) } } catch (e) { console.warn(e) }
@@ -393,7 +401,9 @@ class Recording {
                 toggle("AprilTags", "tags", !Object.values(this.methods).some(m => (m.meta.tags || []).length)),
                 $("span", { class: "muted" }, meta.gt ? `GT: ${meta.gt}` : "no GT")),
             group("Loop candidates", ...STAGES.map(([key, label, color]) => toggle(label, key, !(meta.loops && meta.loops.diag), color))),
-            group("Loops", toggle("committed / applied", "edges"), edgeMemory)))
+            group("Loops", toggle("committed / applied", "edges"), edgeMemory),
+            ...(Object.values(this.methods).some(m => m.premap)
+                ? [group("Prior map", toggle("prior map", "premap", false, css("--premap")), toggle("cross-map candidates", "crossMap"))] : [])))
         this.slider = $("input", { type: "range", min: 0, max: meta.duration_s, step: 0.1, value: this.t, "aria-label": "time" })
         this.slider.oninput = () => { const v = +this.slider.value; this.t = v >= this.meta.duration_s - 0.1 ? this.meta.duration_s : v; this.draw() }  // the last step snaps to the true end
         this.timeLabel = $("span", { class: "time" })
@@ -506,6 +516,8 @@ class Recording {
             for (const arr of [m.meta.final, m.meta.raw, m.meta.gt || []]) {
                 for (const p of arr) { if (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]) } }
             }
+            // the prior map drawn beside the live one before it is placed is in view too
+            if (m.premap) { const s = m.premap.side; for (let i = 0; i < s.length; i += 3) { x0 = Math.min(x0, s[i]); x1 = Math.max(x1, s[i]); y0 = Math.min(y0, s[i + 1]); y1 = Math.max(y1, s[i + 1]) } }
         }
         const pad = 6, ratio = Math.min(1.5, Math.max(0.55, (y1 - y0) / Math.max(1, x1 - x0)))
         for (const p of Object.values(this.panels)) { p.canvas.style.aspectRatio = String(1 / ratio) }
@@ -586,7 +598,7 @@ class Recording {
         const shown = this.follow && Object.keys(this.methods).find(key => this.panels[key].panel.style.display !== "none" && this.panels[key].canvas.clientWidth)
         const pose = shown && this.robotPose(this.methods[shown].belief(this.t).correction, this.t, false)
         if (pose) { this.view.cx = pose[0]; this.view.cy = pose[1] }
-        const colors = Object.fromEntries(["gsc", "ivan", "gt", "edge-ok", "edge-bad", "edge-other", "robot", "plan", "map-bg", "muted"].map(k => [k, css(`--${k}`)]))
+        const colors = Object.fromEntries(["gsc", "ivan", "gt", "edge-ok", "edge-bad", "edge-other", "robot", "plan", "map-bg", "muted", "premap"].map(k => [k, css(`--${k}`)]))
         const status = []
         for (const [key, m] of Object.entries(this.methods)) {
             const { canvas } = this.panels[key]
@@ -610,8 +622,8 @@ class Recording {
         const dot = Math.max(1, Math.round(dpr * 1.2))
         const band = m.meta.height_band_m || [0.3, 2.2]
         // byHeight: each point coloured by its height above the local floor (turbo, band low = blue, high = red)
-        const splat = (poses, n, color, sparse = false, byHeight = false) => {
-            const flat = rgba(color), { start, xy, fields } = m.points, scale = 255 / (100 * (band[1] - band[0])), low = 100 * band[0]
+        const splat = (poses, n, color, sparse = false, byHeight = false, points = m.points) => {
+            const flat = rgba(color), { start, xy, fields } = points, scale = 255 / (100 * (band[1] - band[0])), low = 100 * band[0]
             for (let i = 0; i < n; i++) {
                 const x = poses[3 * i], y = poses[3 * i + 1], yaw = poses[3 * i + 2]
                 if (Number.isNaN(x)) { continue }
@@ -631,7 +643,40 @@ class Recording {
             return "#" + [16, 8, 0].map(sh => Math.round(f * ((a >> sh) & 255) + (1 - f) * ((z >> sh) & 255)).toString(16).padStart(2, "0")).join("") }
         splat(b.poses, b.n, soften(colors[m.key], 0.6), false, m.points.fields > 2)
         if (gt) { splat(gt, b.n, colors.gt, true) }  // on top, every other pixel, so both stay visible
+        // the prior map: beside the live map until placed, then overlaid at its newest solve (every other pixel, so both show)
+        const P = this.show.premap && m.premap
+        let premapPoses = null, placed = false
+        if (P) {
+            const si = countLE(P.stateTs, this.t) - 1
+            placed = si >= 0
+            premapPoses = placed ? P.states[si].pose : P.side
+            splat(premapPoses, P.meta.keyframes, colors.premap, placed, false, P.points)
+        }
         ctx.putImageData(image, 0, 0)
+        if (P) {
+            // unplaced: its frame's outline label; placed: when
+            ctx.font = `600 ${12 * dpr}px system-ui`; ctx.fillStyle = colors.premap; ctx.textAlign = "left"
+            const at = placed ? null : [P.side[0] + Math.min(...P.meta.own.map(o => o[0])), P.side[1] + Math.max(...P.meta.own.map(o => o[1]))]
+            const label = placed ? `prior map ${P.meta.name}: placed at ${clock(P.meta.placed_s)}, overlaid as solved` : `prior map ${P.meta.name}: not placed yet (drawn beside)`
+            if (at) { ctx.fillText(label, px(at[0]), py(at[1]) - 8 * dpr) } else { ctx.fillText(label, 10 * dpr, 38 * dpr) }
+        }
+        // cross-map candidates up to t (the loop-edge memory fades them): live keyframe to the premap keyframe it was fitted onto
+        if (P && this.show.crossMap) {
+            const memory = this.show.edgeMemory, OUTCOME_COLOR = {
+                hypothesis: colors["edge-other"], anchor: colors["edge-ok"], accepted: colors["edge-ok"],
+                yank_reject: colors["edge-bad"], icp_reject: colors.muted, degeneracy_reject: colors.muted }
+            ctx.lineWidth = 1.2 * dpr
+            for (const [ts, s, t, code] of P.meta.events) {
+                if (ts > this.t) { break }
+                const outcome = P.meta.outcomes[code], age = this.t - ts, fade = memory > 0 ? 1 - age / memory : 1
+                // anchors stay: they placed it
+                if (s >= b.n || (fade <= 0 && outcome !== "anchor")) { continue }
+                const solid = outcome === "anchor" || outcome === "accepted" ? 0.9 : outcome === "hypothesis" ? 0.7 : 0.25
+                ctx.strokeStyle = OUTCOME_COLOR[outcome]; ctx.globalAlpha = solid * (outcome === "anchor" ? 1 : Math.max(0, fade))
+                ctx.beginPath(); ctx.moveTo(px(b.poses[3 * s]), py(b.poses[3 * s + 1])); ctx.lineTo(px(premapPoses[3 * t]), py(premapPoses[3 * t + 1])); ctx.stroke()
+            }
+            ctx.globalAlpha = 1
+        }
         ctx.lineWidth = dpr
         const pathOf = (poses, n, color) => {
             ctx.strokeStyle = color; ctx.beginPath()

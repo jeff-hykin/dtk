@@ -290,6 +290,77 @@ def big_moves(kf, states):
     return [dict(move_m=round(mv, 2), at_s=round(t - t0, 1), after_data=t > data_end) for mv, t in moves[:5]]
 
 
+# relocalization (pgo-eval --premap): a.kf.premap's outcome codes, as viewer.html PREMAP_OUTCOMES
+PREMAP_OUTCOMES = ["hypothesis", "anchor", "accepted", "yank_reject", "icp_reject", "degeneracy_reject"]
+
+
+def premap_layer(run, key, kf):
+    """The prior map a run relocalized against (a.kf.premap): points, own poses, side offset, events, solved poses."""
+    path = run / "a.kf.premap"
+    if not path.exists():
+        return None
+    lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    head = lines[0]
+    premap_kf = np.array(head["keyframes"], float)  # time, x, y, z, yaw (premap frame)
+    db = head.get("db") or entry.get("premap_db")
+    counts, blobs = np.zeros(len(premap_kf), "<u4"), [b""] * len(premap_kf)
+    if db:
+        name = head["name"].replace("/", "_")
+        with SqliteStore(path=str(Path(db).expanduser())) as premap_store:
+            edges = tf_edges(premap_store, log)
+            mounts = {}
+            for o in premap_store.stream(f"map_{name}_keyframes").order_by("ts"):
+                i = int(o.data.frame_id.rsplit("/", 1)[1])
+                frame = (o.tags or {}).get("frame") or "base_link"
+                if frame not in mounts:
+                    # the keyframe frame's pose in base_link; the tf hangs either way: base_link under the sensor (Point-LIO) or the sensor under base_link (L1)
+                    mount = (R.identity(), np.zeros(3)) if frame == "base_link" else static_chain(edges, "base_link", frame)
+                    if mount is None and (back := static_chain(edges, frame, "base_link")) is not None:
+                        mount = (back[0].inv(), -(back[0].inv().apply(back[1])))
+                    if mount is None:
+                        raise SystemExit(f"premap {db}: no tf chain between base_link and {frame}")
+                    mounts[frame] = mount
+                rotation, translation = mounts[frame]
+                local = rotation.apply(np.asarray(o.data.points_f32(), np.float64)) + translation
+                local = local[np.linalg.norm(local[:, :2], axis=1) < opts["max_range_m"]]
+                near = local[np.linalg.norm(local[:, :2], axis=1) < 5.0]
+                floor = np.percentile((near if len(near) > 50 else local)[:, 2], 5) if len(local) else 0.0
+                if len(near) > 50:
+                    local = local[(local[:, 2] > floor + opts["band_m"][0]) & (local[:, 2] < floor + opts["band_m"][1])]
+                voxel = opts["voxel_m"]
+                cells = np.floor(local[:, :2] / voxel).astype(np.int64)
+                _, first = np.unique(cells, axis=0, return_index=True)
+                xyh = np.column_stack([(np.floor(local[first, :2] / voxel) + 0.5) * voxel, local[first, 2] - floor])
+                if len(xyh) > opts["max_points"]:
+                    xyh = xyh[np.random.default_rng(i).choice(len(xyh), opts["max_points"], replace=False)]
+                if i < len(blobs):
+                    counts[i], blobs[i] = len(xyh), np.round(xyh * 100).astype("<i2").tobytes()
+    points_file = write_b64(out / f"{key}_premap_points.b64", counts.tobytes() + b"".join(blobs))
+    # before placement it is drawn beside the live map: east of it, its middle level with the live map's
+    live = np.concatenate([kf["raw"][:, :2], kf["corrected"][:, :2]])
+    own = premap_kf[:, 1:3]
+    gap = 0.1 * max(np.ptp(live[:, 0]), np.ptp(own[:, 0]), 1.0)
+    side = [float(live[:, 0].max() - own[:, 0].min() + gap), float((live[:, 1].max() + live[:, 1].min()) / 2 - (own[:, 1].max() + own[:, 1].min()) / 2)]
+    events = [[round(e["t"] - t0, 2), e["source"], e["target"], PREMAP_OUTCOMES.index(e["outcome"]), e.get("confidence")]
+              for e in lines if e["kind"] == "event" and e["outcome"] in PREMAP_OUTCOMES]
+    solves = [e for e in lines if e["kind"] == "poses"]
+    extent = max([float(np.abs(own).max()) + abs(side[0]) + abs(side[1])] + [float(np.abs(np.array(e["poses"])[:, :2]).max()) for e in solves])
+    scale = max(0.01, extent / 32000)
+    chunks = []
+    for e in solves:
+        poses = np.array(e["poses"], float)
+        body = np.stack([np.round(poses[:, 0] / scale), np.round(poses[:, 1] / scale), np.round(poses[:, 2] / np.pi * 32767)], 1)
+        chunks += [struct.pack("<dI", e["t"] - t0, len(poses)), np.clip(body, -32767, 32767).astype("<i2").tobytes()]
+    placed = next((e for e in events if PREMAP_OUTCOMES[e[3]] == "anchor"), None)
+    log(key, f"premap {head['name']}: {len(premap_kf)} keyframes, {len(events)} cross-map events, {len(solves)} pose states,",
+        f"placed at {placed[0]:.1f}s" if placed else "never placed")
+    return dict(name=head["name"], keyframes=len(premap_kf), points=points_file, xy_scale=scale,
+                own=np.round(np.stack([own[:, 0], own[:, 1], premap_kf[:, 4]], 1), 3).tolist(), side=side,
+                events=events, outcomes=PREMAP_OUTCOMES, states=write_b64(out / f"{key}_premap_states.b64", b"".join(chunks)),
+                placed_s=placed[0] if placed else None,
+                final_placement=solves[-1]["placement"] if solves else None)
+
+
 # ---- write per run ----
 meta_methods = {}
 for key, m in methods.items():
@@ -364,6 +435,9 @@ for key, m in methods.items():
     )
     if (m["run"] / "a.kf.edges").exists():
         meta_methods[key]["edges"] = edge_list(m["run"], t0)
+    premap = premap_layer(m["run"], key, kf)
+    if premap:
+        meta_methods[key]["premap"] = premap
     sightings = meta_methods[key]["tags"] = tag_sightings(kf)
     if sightings:
         # where the page draws them at the end: through the last published state (as viewer.html), else the final poses
