@@ -100,9 +100,15 @@ def main() -> None:
     previous = np.zeros((0, 3), np.float32)
     previous_rounding = np.zeros(0)
     total = dropped = rows = 0
+    undecodable = 0
     for o in source.order_by("ts"):
-        cloud = o.data
-        body = cloud.points_f32()
+        try:
+            cloud = o.data
+            body = cloud.points_f32()
+        except Exception as error:  # a truncated payload: it can't be read, so it can't be kept either
+            undecodable += 1
+            print(f"row at {o.ts}: undecodable cloud dropped ({type(error).__name__}: {error})", flush=True)
+            continue
         if (cloud.frame_id or "world") in FIXED_FRAMES or o.pose is None:
             if (cloud.frame_id or "world") not in FIXED_FRAMES:
                 sys.exit(f"row at {o.ts}: cloud in frame {cloud.frame_id!r} has no pose to place it by")
@@ -129,13 +135,13 @@ def main() -> None:
             print(f"{rows} scans, {dropped}/{total} points re-sent so far", flush=True)
     with sqlite3.connect(arguments.recording) as connection:
         expected = connection.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
-    if rows != expected or rows == 0:
+    if rows + undecodable != expected or rows == 0:
         if sink is not None:
             with sqlite3.connect(arguments.recording) as connection:
                 drop_stream(connection, temporary)
         sys.exit(f"read {rows} of {expected} rows of {name} through dimos' store: refusing to replace it (left unchanged)")
     share = dropped / max(total, 1)
-    print(f"{name}: {rows} scans, {dropped} of {total} points were re-sent copies ({share:.1%})")
+    print(f"{name}: {rows} scans, {dropped} of {total} points were re-sent copies ({share:.1%}); {undecodable} undecodable clouds dropped")
     if arguments.dry_run:
         return
     store.close() if hasattr(store, "close") else None

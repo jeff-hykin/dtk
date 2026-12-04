@@ -60,10 +60,16 @@ def main() -> None:
     temporary = f"{arguments.lidar}__body"
     sink = None if arguments.dry_run else store.stream(temporary, PointCloud2)
     rows = moved = 0
+    undecodable = 0
     for o in store.stream(arguments.lidar).order_by("ts"):
-        cloud = o.data
+        try:
+            cloud = o.data
+            points = cloud.points_f32()
+        except Exception as error:  # a truncated payload: it can't be read, so it can't be kept either
+            undecodable += 1
+            print(f"row at {o.ts}: undecodable cloud dropped ({type(error).__name__}: {error})", flush=True)
+            continue
         rows += 1
-        points = cloud.points_f32()
         index = bisect.bisect_right(odom_times, o.ts) - 1
         in_fixed_frame = cloud.frame_id == odom_frame and index >= 0
         if in_fixed_frame:
@@ -79,12 +85,12 @@ def main() -> None:
             sink.append(out, ts=o.ts, pose=o.pose, tags=o.tags or None)
     with sqlite3.connect(arguments.recording) as connection:
         expected = connection.execute(f'SELECT count(*) FROM "{arguments.lidar}"').fetchone()[0]
-    if rows != expected or rows == 0:
+    if rows + undecodable != expected or rows == 0:
         if sink is not None:
             with sqlite3.connect(arguments.recording) as connection:
                 drop_stream(connection, temporary)
         sys.exit(f"read {rows} of {expected} rows of {arguments.lidar}: refusing to replace it (left unchanged)")
-    print(f"{arguments.lidar}: {moved} of {rows} clouds moved from {odom_frame!r} into {arguments.body_frame!r}")
+    print(f"{arguments.lidar}: {moved} of {rows} clouds moved from {odom_frame!r} into {arguments.body_frame!r}; {undecodable} undecodable dropped")
     if arguments.dry_run:
         return
     store.close() if hasattr(store, "close") else None
