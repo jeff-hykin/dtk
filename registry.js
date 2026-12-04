@@ -215,6 +215,15 @@ export const tools = [
         withPackages: ["mcap", "rosbags"],
     },
     {
+        name: "data_dedup_points",
+        kind: "python",
+        description: "Drop the points a lidar re-sends from the scan before, in a memory2 .db, in place (GSC's drop_reseen_points test)",
+        entry: "tools/data_dedup_points.py",
+        formats: ["db"],
+        needsDimosModule: ["dimos/memory2/store/sqlite.py", "dimos/msgs/sensor_msgs/PointCloud2.py"],
+        withPackages: ["scipy"],
+    },
+    {
         name: "data_clocks",
         kind: "python",
         description: "Find streams of a memory2 .db that are on another clock and (--fix) move them onto the recording's",

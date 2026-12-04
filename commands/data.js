@@ -467,6 +467,13 @@ export default new Command()
         accepts: ["db"],
         argumentsLine: "<recording.db> [--fix]",
     }))
+    .command("dedup_points", passthrough({
+        name: "dedup_points",
+        description: "Drop the points a lidar re-sends from the scan before (the Go2 L1 repeats part of each cloud), in place: GSC's drop_reseen_points test",
+        tool: "data_dedup_points",
+        accepts: ["db"],
+        argumentsLine: "<recording.db> [--stream NAME] [-n] [-y]",
+    }))
     .command("add", passthrough({
         name: "add",
         description: "Replay the recording through dimos modules and write their outputs back in",
