@@ -60,6 +60,10 @@ def stream_of(annotation: ast.AST) -> tuple[str, str] | None:
     return None
 
 
+def is_test_file(path: Path) -> bool:
+    return bool(re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$|(^|/)tests?/", path.as_posix()))
+
+
 def has_decorator(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
     for d in fn.decorator_list:
         d = d.func if isinstance(d, ast.Call) else d
@@ -69,11 +73,13 @@ def has_decorator(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool
 
 
 class Index:
-    """Every class in the repo's dimos/ tree: name -> [(file, ClassDef)]."""
+    """Every class in the repo's dimos/ tree: name -> [(file, ClassDef)], a module's own top-level class first."""
 
     def __init__(self, root: Path):
         self.root = root
         self.classes: dict[str, list[tuple[Path, ast.ClassDef]]] = {}
+        self.imports: dict[Path, dict[str, tuple[str, str]]] = {}
+        top_level = set()
         for path in (root / "dimos").rglob("*.py"):
             if "node_modules" in path.parts or ".venv" in path.parts:
                 continue
@@ -81,37 +87,69 @@ class Index:
                 tree = ast.parse(path.read_text(errors="replace"))
             except SyntaxError:
                 continue
+            top_level.update(id(node) for node in tree.body if isinstance(node, ast.ClassDef))
+            # local name -> (module, name there), so a base resolves to the class its file imports
+            self.imports[path] = {(alias.asname or alias.name): (node.module, alias.name)
+                                  for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module
+                                  for alias in node.names}
             for node in ast.walk(tree):
                 if isinstance(node, ast.ClassDef):
                     self.classes.setdefault(node.name, []).append((path, node))
+        # a name's own class: a top-level class outside tests, not a test's stub of the same name
+        for entries in self.classes.values():
+            entries.sort(key=lambda entry: (id(entry[1]) not in top_level, is_test_file(entry[0].relative_to(root))))
 
     def bases(self, cls: ast.ClassDef) -> list[str]:
         return [b.attr if isinstance(b, ast.Attribute) else b.id if isinstance(b, ast.Name) else type_text(b) for b in cls.bases]
 
-    def is_module(self, name: str, seen=None) -> bool:
+    def resolve(self, path: Path, name: str) -> tuple[Path, ast.ClassDef] | None:
+        """The class `name` means inside file `path`: defined there, else imported from that module, else the name's own class."""
+        entries = self.classes.get(name, [])
+        here = [entry for entry in entries if entry[0] == path]
+        if here:
+            return here[0]
+        module, original = self.imports.get(path, {}).get(name, (None, name))
+        if module:
+            module_path = self.root / module.replace(".", "/")
+            source = [entry for entry in self.classes.get(original, []) if entry[0] in (module_path.with_suffix(".py"), module_path / "__init__.py")]
+            if source:
+                return source[0]
+            if module.split(".")[0] != "dimos":
+                return None
+        entries = self.classes.get(original, [])
+        return entries[0] if entries else None
+
+    def is_module_class(self, path: Path, cls: ast.ClassDef, seen=None) -> bool:
         """Subclasses Module / NativeModule / ModuleBase, directly or through classes in the repo."""
         seen = seen or set()
-        if name in ("Module", "NativeModule", "ModuleBase"):
-            return True
-        if name in seen or name not in self.classes:
+        if id(cls) in seen:
             return False
-        seen.add(name)
-        return any(self.is_module(b, seen) for _, c in self.classes[name] for b in self.bases(c))
+        seen.add(id(cls))
+        for base in self.bases(cls):
+            if base in BASES:
+                return True
+            parent = self.resolve(path, base)
+            if parent and self.is_module_class(*parent, seen):
+                return True
+        return False
+
+    def is_module(self, name: str) -> bool:
+        return name in BASES or (name in self.classes and self.is_module_class(*self.classes[name][0]))
 
     def info(self, name: str) -> dict | None:
-        """Streams and methods of module `name`, with those inherited from module classes in the repo."""
-        if name not in self.classes:
-            return None
-        path, cls = self.classes[name][0]
-        out = {"name": name, "file": f"{path.relative_to(self.root)}:{cls.lineno}", "bases": self.bases(cls),
+        return self.class_info(*self.classes[name][0]) if name in self.classes else None
+
+    def class_info(self, path: Path, cls: ast.ClassDef) -> dict:
+        """Streams and methods of a module class, with those inherited from module classes in the repo."""
+        out = {"name": cls.name, "file": f"{path.relative_to(self.root)}:{cls.lineno}", "bases": self.bases(cls),
                "inputs": {}, "outputs": {}, "rpc": [], "methods": [], "inherited_from": []}
         for base in self.bases(cls):
-            if base not in ("Module", "NativeModule", "ModuleBase") and self.is_module(base):
-                parent = self.info(base)
-                if parent:
-                    out["inherited_from"].append(base)
-                    for k in ("inputs", "outputs"):
-                        out[k].update(parent[k])
+            parent = None if base in BASES else self.resolve(path, base)
+            if parent and self.is_module_class(*parent):
+                out["inherited_from"].append(base)
+                parent_info = self.class_info(*parent)
+                for k in ("inputs", "outputs"):
+                    out[k].update(parent_info[k])
         for node in cls.body:
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 s = stream_of(node.annotation)
