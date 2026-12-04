@@ -481,6 +481,13 @@ export default new Command()
         accepts: ["db"],
         argumentsLine: "<recording.db> [--lidar NAME] [--odom NAME] [--body-frame NAME] [-n] [-y]",
     }))
+    .command("tag_landmarks", passthrough({
+        name: "tag_landmarks",
+        description: "Write the recording's grouped AprilTag visits as GSC landmark sightings (body frame, the live AprilTags module's covariance): a CSV for pgo-eval --landmark-sightings",
+        tool: "data_tag_landmarks",
+        accepts: ["db"],
+        argumentsLine: "<recording.db> [--out FILE.csv] [--stream april_tags] [--position-sd M] [--rotation-sd RAD] [--exclude ID ...]",
+    }))
     .command("add", passthrough({
         name: "add",
         description: "Replay the recording through dimos modules and write their outputs back in",

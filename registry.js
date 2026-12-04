@@ -234,6 +234,15 @@ export const tools = [
         withPackages: ["scipy"],
     },
     {
+        name: "data_tag_landmarks",
+        kind: "python",
+        description: "Turn a memory2 .db's grouped AprilTag visits into GSC landmark sightings (a pgo-eval --landmark-sightings CSV)",
+        entry: "tools/data_tag_landmarks.py",
+        formats: ["db"],
+        needsDimosModule: ["dimos/memory2/store/sqlite.py", "dimos/msgs/geometry_msgs/PoseStamped.py"],
+        withPackages: ["scipy"],
+    },
+    {
         name: "data_clocks",
         kind: "python",
         description: "Find streams of a memory2 .db that are on another clock and (--fix) move them onto the recording's",
