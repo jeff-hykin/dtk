@@ -175,15 +175,18 @@ with SqliteStore(path=str(db_path)) as store:
         odom_rows.append((o.ts, p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w))
     odom = np.array(odom_rows)
     odom = odom[np.unique(odom[:, 0], return_index=True)[1]]
-    # the robot's pose comes from the tf when it carries the odometry's frame -> its child over time; else the odom stream
-    fixed = odom_frame(getattr(store.streams, streams["odom"]))
-    sensor = (child_frame(getattr(store.streams, streams["odom"])) or "").lstrip("/") or tf_child_of(store, fixed)
+    # an odometry that names its child frame is the pose the run used; one that doesn't (a PoseStamped) says nothing of
+    # which frame it tracks, so the robot's pose comes from the tf's edge under its frame (a file can hold several odometries,
+    # and its tf belongs to only one of them, so the tf never overrides a named odometry)
+    sensor = (child_frame(getattr(store.streams, streams["odom"])) or "").lstrip("/")
     if not sensor:
-        raise SystemExit(f"{streams['odom']} names no child frame and the tf has no single child under {fixed!r}; cannot place base_link")
-    tf_poses = tf_samples(store, fixed, sensor)
-    if len(tf_poses) >= len(odom) // 2:
+        fixed = odom_frame(getattr(store.streams, streams["odom"]))
+        sensor = tf_child_of(store, fixed)
+        tf_poses = tf_samples(store, fixed, sensor) if sensor else np.zeros((0, 8))
+        if not len(tf_poses):
+            raise SystemExit(f"{streams['odom']} names no child frame and the tf has no edge under {fixed!r}; cannot place base_link")
         odom = tf_poses
-        log(f"robot pose: tf {fixed} -> {sensor} ({len(odom)} samples), not the {streams['odom']} stream")
+        log(f"robot pose: tf {fixed} -> {sensor} ({len(odom)} samples), as {streams['odom']} names no child frame")
     if sensor == "base_link":
         to_base = (R.identity(), np.zeros(3))
     else:
