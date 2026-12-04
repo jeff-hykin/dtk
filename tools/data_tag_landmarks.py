@@ -26,6 +26,9 @@ def tf_edges(store):
     edges = {}
     for name in [n for n in store.list_streams() if n == "tf" or n.startswith("tf_")]:
         for message in store.stream(name).order_by("ts"):
+            # a tf_* stream of another type (e.g. jnav's tf_deformation) has no transforms
+            if not hasattr(message.data, "transforms"):
+                break
             for transform in message.data.transforms:
                 parent, child = transform.frame_id.lstrip("/"), transform.child_frame_id.lstrip("/")
                 t, q = transform.translation, transform.rotation
