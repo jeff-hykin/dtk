@@ -106,7 +106,8 @@ export const tools = [
         description: "Drop a stream from a memory2 .db",
         entry: "tools/db_delete.js",
         formats: ["db"],
-        permissions: denoRecordingPermissions,
+        // df: free space for the VACUUM copy
+        permissions: [...denoRecordingPermissions, "--allow-run=df"],
     },
     {
         name: "urdf_edit",
