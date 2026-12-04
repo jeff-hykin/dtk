@@ -351,7 +351,7 @@ class Recording {
             return $("span", {}, $("label", { title: disabled ? "no data for this recording" : "" }, box, ` ${label}`), TIPS[`cb_${key}`] ? help(`cb_${key}`) : null)
         }
         // how long a loop edge stays drawn after its newest change (committed / rejected / applied), fading out over it
-        const edgeMemory = $("select", { "aria-label": "loop edges shown", title: "loop edges fade out this long after their newest change" },
+        const edgeMemory = $("select", { "aria-label": "loop edges shown", title: "loop edges and candidates fade out this long after their newest change" },
             ...[[30, "edges: last 30 s"], [120, "edges: last 2 min"], [600, "edges: last 10 min"], [0, "edges: all"]].map(([v, label]) => $("option", { value: v }, label)))
         edgeMemory.value = this.show.edgeMemory; edgeMemory.onchange = () => { this.show.edgeMemory = +edgeMemory.value; this.draw() }
         const modeButtons = ["gsc", "ivan", "both"].filter(k => k === "both" ? Object.keys(this.methods).length > 1 : this.methods[k]).map(k => {
@@ -605,15 +605,21 @@ class Recording {
         if (m.key === "gsc" && L && L.diag && STAGES.some(([key]) => this.show[key])) {
             const col = Object.fromEntries(L.diag_columns.map((c, j) => [c, j]))
             ctx.lineWidth = 1 * dpr
+            // like the loop edges: only candidates from the chosen memory before t, older ones fading out (0 = keep all)
+            const memory = this.show.edgeMemory
             for (const [key, , color, outcomes] of STAGES) {
                 if (!this.show[key]) { continue }
-                ctx.strokeStyle = color; ctx.globalAlpha = key === "found" ? 0.18 : 0.4; ctx.beginPath()
+                ctx.strokeStyle = color
+                const base = key === "found" ? 0.18 : 0.4
                 for (const r of L.diag) {
-                    const s = r[col.source_id], t = r[col.target_id]
-                    if (t == null || t < 0 || s >= b.n || t >= b.n || r[col.source_time] > this.t || (outcomes && !outcomes.includes(r[col.outcome]))) { continue }
+                    const s = r[col.source_id], t = r[col.target_id], age = this.t - r[col.source_time]
+                    if (t == null || t < 0 || s >= b.n || t >= b.n || age < 0 || (outcomes && !outcomes.includes(r[col.outcome]))) { continue }
+                    const fade = memory > 0 ? 1 - age / memory : 1
+                    if (fade <= 0) { continue }
+                    ctx.globalAlpha = base * fade; ctx.beginPath()
                     ctx.moveTo(px(b.poses[3 * s]), py(b.poses[3 * s + 1])); ctx.lineTo(px(b.poses[3 * t]), py(b.poses[3 * t + 1]))
+                    ctx.stroke()
                 }
-                ctx.stroke()
             }
             ctx.globalAlpha = 1
         }
