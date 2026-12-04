@@ -88,7 +88,7 @@ def main() -> None:
             sink.append(out, ts=o.ts, pose=o.pose, tags=o.tags or None)
     with sqlite3.connect(arguments.recording) as connection:
         expected = connection.execute(f'SELECT count(*) FROM "{arguments.lidar}"').fetchone()[0]
-    if rows + undecodable + before_odometry != expected or rows == 0:
+    if rows + undecodable != expected or rows == before_odometry:
         if sink is not None:
             with sqlite3.connect(arguments.recording) as connection:
                 drop_stream(connection, temporary)
