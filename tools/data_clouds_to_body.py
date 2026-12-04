@@ -60,7 +60,7 @@ def main() -> None:
     temporary = f"{arguments.lidar}__body"
     sink = None if arguments.dry_run else store.stream(temporary, PointCloud2)
     rows = moved = 0
-    undecodable = 0
+    undecodable = before_odometry = 0
     for o in store.stream(arguments.lidar).order_by("ts"):
         try:
             cloud = o.data
@@ -71,7 +71,10 @@ def main() -> None:
             continue
         rows += 1
         index = bisect.bisect_right(odom_times, o.ts) - 1
-        in_fixed_frame = cloud.frame_id == odom_frame and index >= 0
+        in_fixed_frame = cloud.frame_id == odom_frame
+        if in_fixed_frame and index < 0:  # before the first odometry pose: no body to move it into
+            before_odometry += 1
+            continue
         if in_fixed_frame:
             points = to_body(points, odom_poses[index])
             moved += 1
@@ -85,12 +88,12 @@ def main() -> None:
             sink.append(out, ts=o.ts, pose=o.pose, tags=o.tags or None)
     with sqlite3.connect(arguments.recording) as connection:
         expected = connection.execute(f'SELECT count(*) FROM "{arguments.lidar}"').fetchone()[0]
-    if rows + undecodable != expected or rows == 0:
+    if rows + undecodable + before_odometry != expected or rows == 0:
         if sink is not None:
             with sqlite3.connect(arguments.recording) as connection:
                 drop_stream(connection, temporary)
         sys.exit(f"read {rows} of {expected} rows of {arguments.lidar}: refusing to replace it (left unchanged)")
-    print(f"{arguments.lidar}: {moved} of {rows} clouds moved from {odom_frame!r} into {arguments.body_frame!r}; {undecodable} undecodable dropped")
+    print(f"{arguments.lidar}: {moved} of {rows} clouds moved from {odom_frame!r} into {arguments.body_frame!r}; {undecodable} undecodable and {before_odometry} from before the first odometry pose dropped")
     if arguments.dry_run:
         return
     store.close() if hasattr(store, "close") else None
