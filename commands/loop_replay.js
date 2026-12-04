@@ -112,6 +112,11 @@ function pairsOf(first, second, sideA, sideB) {
             }
         }
         const [a, b] = [`${first}/${sideA}`, `${first}/${sideB}`]
+        // a dir of <map>/ run dirs alone: one tab per run, no right side
+        if ((!exists(a) || !exists(b)) && mapDirs(first).length) {
+            const maps = mapDirs(first).sort(byMapOrder)
+            return { pairs: maps.map((name) => ({ name, a: `${first}/${name}`, b: null })), sides: [baseName(first), null] }
+        }
         if (!exists(a) || !exists(b)) {
             throw new DtkError(
                 `dtk loop_replay: ${first} is neither a run dir (no a.kf) nor a battery (no ${sideA}/ and ${sideB}/)`,
