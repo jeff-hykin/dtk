@@ -247,7 +247,8 @@ def tag_sightings(kf):
     if tag_rows is None:
         return []
     ts, ids, camera = tag_rows
-    keep = ~np.isin(ids, moving_tags) & (ts >= max(odom[0, 0], kf["ts"][0])) & (ts <= min(odom[-1, 0], kf["ts"][-1]))
+    # a sighting before the first keyframe (or after the last) rides the nearest one, so a board seen at the very start still shows
+    keep = ~np.isin(ids, moving_tags) & (ts >= odom[0, 0]) & (ts <= odom[-1, 0])
     ts, ids, camera = ts[keep], ids[keep], camera[keep]
     if not len(ts):
         return []
