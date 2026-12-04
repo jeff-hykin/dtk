@@ -351,7 +351,8 @@ def premap_layer(run, key, kf):
         poses = np.array(e["poses"], float)
         body = np.stack([np.round(poses[:, 0] / scale), np.round(poses[:, 1] / scale), np.round(poses[:, 2] / np.pi * 32767)], 1)
         chunks += [struct.pack("<dI", e["t"] - t0, len(poses)), np.clip(body, -32767, 32767).astype("<i2").tobytes()]
-    placed = next((e for e in events if PREMAP_OUTCOMES[e[3]] == "anchor"), None)
+    # placed at its first pose state (by cross-map fits, or by tag sightings alone with no anchor event)
+    placed = [round(solves[0]["t"] - t0, 2)] if solves else None
     log(key, f"premap {head['name']}: {len(premap_kf)} keyframes, {len(events)} cross-map events, {len(solves)} pose states,",
         f"placed at {placed[0]:.1f}s" if placed else "never placed")
     return dict(name=head["name"], keyframes=len(premap_kf), points=points_file, xy_scale=scale,
