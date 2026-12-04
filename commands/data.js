@@ -474,6 +474,13 @@ export default new Command()
         accepts: ["db"],
         argumentsLine: "<recording.db> [--stream NAME] [-n] [-y]",
     }))
+    .command("clouds_to_body", passthrough({
+        name: "clouds_to_body",
+        description: "Rewrite a lidar stream whose clouds are in the odometry's fixed frame (the Go2's 'world') into the robot's body frame, in place",
+        tool: "data_clouds_to_body",
+        accepts: ["db"],
+        argumentsLine: "<recording.db> [--lidar NAME] [--odom NAME] [--body-frame NAME] [-n] [-y]",
+    }))
     .command("add", passthrough({
         name: "add",
         description: "Replay the recording through dimos modules and write their outputs back in",

@@ -225,6 +225,15 @@ export const tools = [
         withPackages: ["scipy"],
     },
     {
+        name: "data_clouds_to_body",
+        kind: "python",
+        description: "Rewrite a lidar stream whose clouds are in the odometry's fixed frame (Go2 'world') into the body frame, in place",
+        entry: "tools/data_clouds_to_body.py",
+        formats: ["db"],
+        needsDimosModule: ["dimos/memory2/store/sqlite.py", "dimos/msgs/sensor_msgs/PointCloud2.py"],
+        withPackages: ["scipy"],
+    },
+    {
         name: "data_clocks",
         kind: "python",
         description: "Find streams of a memory2 .db that are on another clock and (--fix) move them onto the recording's",
