@@ -59,10 +59,10 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 .item .help { margin-left: 3px; }
 .time { font-variant-numeric: tabular-nums; min-width: 9ch; text-align: right; color: var(--muted); }
 .maps { display: flex; gap: 10px; flex-wrap: wrap; }
-.map { flex: 1 1 380px; min-width: 0; position: relative; }
-.map-caption { font: 600 13px/1.3 system-ui, sans-serif; color: var(--fg, inherit); margin-top: 6px; text-align: center; font-variant-numeric: tabular-nums; }
+.map { flex: 1 1 380px; min-width: 0; position: relative; user-select: none; -webkit-user-select: none; }
+.map-caption { user-select: none; -webkit-user-select: none; font: 600 13px/1.3 system-ui, sans-serif; color: var(--fg, inherit); margin-top: 6px; text-align: center; font-variant-numeric: tabular-nums; }
 .map canvas { width: 100%; aspect-ratio: 1; max-height: 80vh; display: block; background: var(--map-bg); border: 1px solid var(--line); border-radius: 6px; touch-action: none; }
-.map .tag { position: absolute; left: 8px; top: 6px; font-weight: 600; pointer-events: none; }
+.map .tag { position: absolute; left: 8px; top: 6px; font-weight: 600; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .legend { font-size: 12px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 table { border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
@@ -406,7 +406,9 @@ class Recording {
         this.panels = {}
         const maps = $("div", { class: "maps" })
         for (const key of Object.keys(this.methods)) {
-            const canvas = $("canvas", { role: "img", "aria-label": `${key} map` })
+            // a drag pans the map: never a native image drag of the canvas
+            const canvas = $("canvas", { role: "img", "aria-label": `${key} map`, draggable: "false" })
+            canvas.addEventListener("dragstart", ev => ev.preventDefault())
             const panel = $("div", { class: "map" }, canvas, $("div", { class: "tag", style: `color: var(--${key})` }, SIDE[key]))
             // run name and replay time under the map, so a screenshot says what it shows
             const caption = $("div", { class: "map-caption" })
@@ -523,7 +525,8 @@ class Recording {
             this.view.cx = wx - (wx - this.view.cx) * f; this.view.cy = wy - (wy - this.view.cy) * f
             this.draw()
         }, { passive: false })
-        canvas.addEventListener("pointerdown", ev => { pointers.set(ev.pointerId, [ev.clientX, ev.clientY]); canvas.setPointerCapture(ev.pointerId) })
+        // preventDefault: no text selection or image drag starts under the pan
+        canvas.addEventListener("pointerdown", ev => { ev.preventDefault(); pointers.set(ev.pointerId, [ev.clientX, ev.clientY]); canvas.setPointerCapture(ev.pointerId) })
         canvas.addEventListener("pointermove", ev => {
             if (!pointers.has(ev.pointerId)) { return }
             const last = pointers.get(ev.pointerId)
