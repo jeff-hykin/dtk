@@ -57,24 +57,6 @@ def odom_frame(stream):
     return (getattr(first.data, "frame_id", "") or "").lstrip("/") if first else ""
 
 
-def tf_samples(store, parent, child):
-    """Every tf sample of the edge parent -> child, as rows (ts, x, y, z, qx, qy, qz, qw) sorted by time."""
-    rows = []
-    for name in [n for n in store.list_streams() if n == "tf" or n.startswith("tf_")]:
-        try:
-            for message in store.stream(name).order_by("ts"):
-                for tr in message.data.transforms:
-                    if tr.frame_id.lstrip("/") == parent and tr.child_frame_id.lstrip("/") == child:
-                        t, q = tr.translation, tr.rotation
-                        rows.append((tr.ts if getattr(tr, "ts", None) else message.ts, t.x, t.y, t.z, q.x, q.y, q.z, q.w))
-        except Exception:  # a tf stream of another message type
-            continue
-    if not rows:
-        return np.zeros((0, 8))
-    rows = np.array(sorted(rows))
-    return rows[np.unique(rows[:, 0], return_index=True)[1]]
-
-
 def tf_child_of(store, parent):
     """The child frame when the tf has exactly one edge out of `parent`, else None."""
     children = set()
@@ -175,15 +157,14 @@ with SqliteStore(path=str(db_path)) as store:
         odom_rows.append((o.ts, p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w))
     odom = np.array(odom_rows)
     odom = odom[np.unique(odom[:, 0], return_index=True)[1]]
-    # the robot's pose comes from the tf when it carries the odometry's frame -> its child over time; else the odom stream
-    fixed = odom_frame(getattr(store.streams, streams["odom"]))
-    sensor = (child_frame(getattr(store.streams, streams["odom"])) or "").lstrip("/") or tf_child_of(store, fixed)
+    # the robot arrow is base_link: the odometry's child frame -> base_link from the db's tf / tf_static
+    sensor = (child_frame(getattr(store.streams, streams["odom"])) or "").lstrip("/")
     if not sensor:
-        raise SystemExit(f"{streams['odom']} names no child frame and the tf has no single child under {fixed!r}; cannot place base_link")
-    tf_poses = tf_samples(store, fixed, sensor)
-    if len(tf_poses) >= len(odom) // 2:
-        odom = tf_poses
-        log(f"robot pose: tf {fixed} -> {sensor} ({len(odom)} samples), not the {streams['odom']} stream")
+        # a pose without a child frame (PoseStamped) is of the one frame the tf hangs directly under the odometry's frame
+        sensor = tf_child_of(store, odom_frame(getattr(store.streams, streams["odom"])))
+        if not sensor:
+            raise SystemExit(f"{streams['odom']} names no child frame and the tf has no single child under its frame; cannot place base_link")
+        log(f"arrow: {streams['odom']} names no child frame; its poses are of {sensor!r}, the tf's child of its frame")
     if sensor == "base_link":
         to_base = (R.identity(), np.zeros(3))
     else:
