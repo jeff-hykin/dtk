@@ -8,7 +8,7 @@ by that one offset. --fix rewrites the rows' ts and every `ts` inside each messa
 
 Streams on the recording's clock can still sit a fraction of a second apart (a sensor stamping on arrival). Each odometry
 stream's heading rate, and with --clouds each point-cloud stream's (scan-to-scan ICP heading), is matched against the
-busiest odometry's in four two-minute windows spread across the recording; a stream is late when every window finds the same lag (within one message
+busiest odometry's (or --reference's) in four two-minute windows spread across the recording; a stream is late when every window finds the same lag (within one message
 period of either stream, the finest a lag can be measured) and that lag is more than one such period. --fix moves it
 back by its median lag.
 
@@ -31,6 +31,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+STAMPS = ("ts", "timestamp")  # the fields a message's own times are kept in
 HOUR = 3600.0  # streams of one recording never sit an hour apart on one clock
 
 
@@ -245,12 +246,14 @@ def late_streams(db, info, group, args):
     odometry = sorted((n for n in group if info[n]["config"]["payload_module"].endswith(".Odometry")), key=lambda n: -info[n]["count"])
     if not odometry:
         return None, []
-    reference = odometry[0]
+    if args.reference and args.reference not in odometry:
+        sys.exit(f"--reference {args.reference}: not an odometry stream on the recording's clock ({', '.join(odometry)})")
+    reference = args.reference or odometry[0]
     found = pose_heading(db, reference)
     if found is None:
         return reference, []
     t_ref, h_ref = found
-    candidates = [(n, "pose") for n in odometry[1:]]
+    candidates = [(n, "pose") for n in odometry if n != reference]
     if args.clouds:
         # a cloud in an odometry's fixed frame (a re-registered map cloud) does not turn with the body: skip it
         fixed = set(fixed_frames(db, info, odometry))
@@ -263,7 +266,11 @@ def late_streams(db, info, group, args):
                     fixed.add(parent)
                     frontier.append(parent)
         candidates += [(n, "cloud") for n in group if info[n]["config"]["payload_module"].endswith(".PointCloud2") and cloud_frame(db, info, n) not in fixed]
-    period = lambda times: float(np.median(np.diff(times)))  # noqa: E731
+    # a message period from distinct stamps (a stream can repeat a stamp); 0 when it has fewer than two
+    period = lambda times: float(np.median(np.diff(np.unique(times)))) if len(np.unique(times)) > 1 else 0.0  # noqa: E731
+    if period(t_ref) == 0:
+        print(f"skipped: reference {reference} has no message period")
+        return reference, []
     # a sub-second lag is searched out to a second, and each window keeps that clear at its ends
     reach_s = margin = 1.0
     window_s = args.window_s
@@ -286,6 +293,9 @@ def late_streams(db, info, group, args):
         if found is None:
             continue
         times, heading = found
+        if period(times) == 0:
+            print(f"skipped: {name} has no message period")
+            continue
         # the grid the rates are compared on: twice as fine as the faster stream's messages
         hz = 2.0 / min(period(times), period(t_ref))
         lags = []
@@ -344,7 +354,7 @@ def shift_payloads(db, name, config, offset):
 
 
 def shift_object(obj, offset, seen=None):
-    """Every float `ts` on the message and the messages inside it (transforms, poses) moves by -offset."""
+    """Every float `ts` (or `timestamp`, a pose graph edge's) on the message and the messages inside it (transforms, poses) moves by -offset."""
     seen = seen if seen is not None else set()
     if id(obj) in seen or isinstance(obj, (str, bytes, int, float, np.ndarray)) or obj is None:
         return
@@ -354,10 +364,12 @@ def shift_object(obj, offset, seen=None):
             shift_object(each, offset, seen)
         return
     lag = as_lag(offset)
-    if isinstance(getattr(obj, "ts", None), float) and obj.ts > lag(obj.ts):
-        obj.ts -= lag(obj.ts)
+    for key in STAMPS:
+        stamp = getattr(obj, key, None)
+        if isinstance(stamp, float) and stamp > lag(stamp):
+            setattr(obj, key, stamp - lag(stamp))
     for key, value in list(getattr(obj, "__dict__", {}).items()):
-        if key != "ts" and (isinstance(value, (list, tuple)) or hasattr(value, "__dict__")):
+        if key not in STAMPS and (isinstance(value, (list, tuple)) or hasattr(value, "__dict__")):
             shift_object(value, offset, seen)
 
 
@@ -459,6 +471,10 @@ def sub_second(db, args, info, on_group):
             shift = lambda t, c=centres, v=values: float(np.interp(t, c, v))  # noqa: E731
             print(f"one clock drifting from {values.min():+.3f} to {values.max():+.3f} s: {', '.join(names)} "
                   f"(per-window lag {[round(float(v), 3) for v in values]})")
+        if args.streams and set(names) <= set(args.streams):
+            # named streams motion cannot time (map-frame clouds, outputs stamped from this clock) move with it
+            timed_names = {t[0] for t in timed} | {reference}
+            names += [n for n in args.streams if n in info and n not in timed_names and n not in tf_streams(info)]
         edges = edges_from(db, info, names, [n for n in info if n not in names])
         described = "; ".join(f"{t}: {', '.join(f'{a}->{b}' for a, b in sorted(e))}" for t, e in edges.items())
         print(f"one clock off by {lag:+.3f} s (median): {', '.join(names)}" + (f" (and tf edges {described})" if edges else ""))
@@ -492,7 +508,8 @@ def main():
     parser.add_argument("--window-s", type=float, default=120.0, help="each window's length (s)")
     parser.add_argument("--scan-points", type=int, default=800, help="points per scan its ICP heading uses (--clouds); the cost grows with them")
     parser.add_argument("--drift", action="store_true", help="with --fix: a clock whose lag drifts moves by its lag at each time (piecewise linear through the windows)")
-    parser.add_argument("--streams", nargs="*", default=[], help="with --fix: fix only the clocks made of these streams (each clock moves whole, with its tf edges)")
+    parser.add_argument("--reference", help="the odometry stream the sub-second lags are measured against (default: the busiest)")
+    parser.add_argument("--streams", nargs="*", default=[], help="with --fix: fix only the clocks made of these streams (each clock moves whole, with its tf edges); named streams motion cannot time move with it")
     args = parser.parse_args()
     db = sqlite3.connect(args.recording)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name = '_streams'").fetchone():
@@ -541,7 +558,7 @@ def main():
     if not off_groups:
         print(f"clocks ok to the hour: all {len(info)} non-empty streams share one time base")
     if status and not args.fix:
-        print(f"fix with: dtk data clocks {args.recording} --fix{' --clouds' if args.clouds else ''}")
+        print(f"fix with: dtk data clocks {args.recording} --fix{' --clouds' if args.clouds else ''}{' --reference ' + args.reference if args.reference else ''}")
     return status
 
 
