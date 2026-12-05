@@ -10,7 +10,9 @@ Streams on the recording's clock can still sit a fraction of a second apart (a s
 stream's heading rate, and with --clouds each point-cloud stream's (scan-to-scan ICP heading), is matched against the
 busiest odometry's (or --reference's) in four two-minute windows spread across the recording; a stream is late when every window finds the same lag (within one message
 period of either stream, the finest a lag can be measured) and that lag is more than one such period. --fix moves it
-back by its median lag.
+back by its median lag. A re-run that stamped straight through a pause in the recording (most streams silent) is a
+step: its lag is measured apart on each side of the pause, searched past a second by the pause's length, and each side
+moves by its own lag.
 
     dtk data clocks recording.db                  # report
     dtk data clocks recording.db --clouds         # also time the point clouds by their own motion (slower)
@@ -32,6 +34,7 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 STAMPS = ("ts", "timestamp")  # the fields a message's own times are kept in
+SUB_SECOND = 1.0  # by definition, a sub-second lag is under a second
 HOUR = 3600.0  # streams of one recording never sit an hour apart on one clock
 
 
@@ -271,15 +274,23 @@ def late_streams(db, info, group, args):
     if period(t_ref) == 0:
         print(f"skipped: reference {reference} has no message period")
         return reference, []
-    # a sub-second lag is searched out to a second, and each window keeps that clear at its ends
-    reach_s = margin = 1.0
+    stamps = {n: np.array([r[0] for r in db.execute(f'SELECT ts FROM "{n}" WHERE ts > 0 ORDER BY ts')]) for n in group if n not in tf_streams(info)}
+    periods = {n: period(t) for n, t in stamps.items()}
+    periods[reference] = period(t_ref)
     window_s = args.window_s
     out = []
     for name, kind in candidates:
+        if periods[name] == 0:
+            print(f"skipped: {name} has no message period")
+            continue
+        gaps = stamped_through(t_ref, name, reference, stamps, periods, max(periods[name], period(t_ref)))
+        # a lag can step by each pause the stream stamped through, so its search (and each window's clear ends) widens by them
+        reach_s = margin = SUB_SECOND + sum(b - a for a, b in gaps)
         start, end = max(info[name]["start"], t_ref[0]) + margin, min(info[name]["end"], t_ref[-1]) - margin
         if end - start < 2 * window_s:
             continue
-        starts = np.linspace(start, end - window_s, args.windows)
+        starts = [s for s in np.linspace(start, end - window_s, args.windows)
+                  if not any(a < s + window_s + margin and b > s - margin for a, b in gaps)]
         windows = [(s - margin, s + window_s + margin) for s in starts]
         if kind == "pose":
             found = pose_heading(db, name)
@@ -294,7 +305,6 @@ def late_streams(db, info, group, args):
             continue
         times, heading = found
         if period(times) == 0:
-            print(f"skipped: {name} has no message period")
             continue
         # the grid the rates are compared on: twice as fine as the faster stream's messages
         hz = 2.0 / min(period(times), period(t_ref))
@@ -328,8 +338,22 @@ def late_streams(db, info, group, args):
             print(f"  {name}: per-window lag {[round(float(v), 3) for v in values]}, r {[round(float(r), 2) for r, _, _ in lags]}")
         resolution = max(period(times), period(t_ref))
         out.append((name, float(np.median(values)), float(np.max(np.abs(values - np.median(values)))), resolution, len(lags),
-                    float(np.median([r for r, _, _ in lags])), [(centre, lag) for _, lag, centre in lags]))
+                    float(np.median([r for r, _, _ in lags])), [(centre, lag) for _, lag, centre in lags], gaps))
     return reference, out
+
+
+def stamped_through(t_ref, name, reference, stamps, periods, tolerance):
+    """Recording pauses (most fast streams silent, the reference's gap > its period + tolerance) that `name` stamped through."""
+    inside = lambda t, a, b: int(np.searchsorted(t, b, "left") - np.searchsorted(t, a, "right"))  # noqa: E731
+    out = []
+    for i in np.flatnonzero(np.diff(t_ref) > periods[reference] + tolerance):
+        a, b = float(t_ref[i]), float(t_ref[i + 1])
+        if not inside(stamps[name], a, b):
+            continue
+        fast = [n for n in stamps if n not in (name, reference) and 0 < periods[n] < b - a]
+        if sum(stamps[n][0] < a and stamps[n][-1] > b and inside(stamps[n], a, b) == 0 for n in fast) > len(fast) / 2:
+            out.append((a, b))
+    return out
 
 
 def as_lag(offset):
@@ -434,9 +458,9 @@ def sub_second(db, args, info, on_group):
     reference, timed = late_streams(db, info, on_group, args)
     status = 0
     off = []
-    per_window = {}
-    for name, lag, spread, resolution, windows, r, measured in timed:
-        per_window[name] = measured
+    per_window, gaps_of = {}, {}
+    for name, lag, spread, resolution, windows, r, measured, gaps in timed:
+        per_window[name], gaps_of[name] = measured, gaps
         verdict = "on time" if abs(lag) <= resolution else "late" if lag > 0 else "early"
         print(f"{verdict}: {name} {lag:+.3f} s vs {reference} ({windows} windows within {spread:.3f} s, resolution {resolution:.3f} s, median r {r:.2f})")
         if abs(lag) > resolution:
@@ -453,24 +477,48 @@ def sub_second(db, args, info, on_group):
         names = [g[0] for g in group]
         lag = float(np.median([g[1] for g in group]))
         tolerance = max(g[3] for g in group)
-        worst = max(abs(g[1] - lag) + g[2] for g in group)
-        shift = lag
-        if worst > tolerance:
-            if not args.drift:
-                print(f"one clock off by {lag:+.3f} s: {', '.join(names)}; windows disagree by up to {worst:.3f} s (> {tolerance:.3f} s): "
-                      "not a constant offset, not fixed (--drift moves it by its lag at each time)")
-                status = 1
+        # the clock's lag is measured apart on each side of every pause it stamped through (each side keeps its windows)
+        cuts = sorted(set(gap for name in names for gap in gaps_of[name]))
+        side_of = lambda centre: sum(centre > b for _, b in cuts)  # noqa: E731
+        while True:
+            sides = [{n: [(c, v) for c, v in per_window[n] if side_of(c) == k] for n in names} for k in range(len(cuts) + 1)]
+            empty = [k for k, side in enumerate(sides) if not any(side.values())]
+            if not empty:
+                break
+            cuts.pop(min(empty[0], len(cuts) - 1))
+        pieces, unfixable = [], []
+        for number, side in enumerate(sides, 1):
+            members = {n: m for n, m in side.items() if m}
+            medians = {n: float(np.median([v for _, v in m])) for n, m in members.items()}
+            side_lag = float(np.median(list(medians.values())))
+            worst = max(abs(medians[n] - side_lag) + max(abs(v - medians[n]) for _, v in m) for n, m in members.items())
+            if worst <= tolerance:
+                pieces.append((side_lag, None))
                 continue
-                # a drifting clock: its lag piecewise linear through the members' per-window medians, flat past the end windows
-            by_window = {}
-            for name in names:
-                for k, (centre, value) in enumerate(per_window[name]):
-                    by_window.setdefault(k, []).append((centre, value))
-            centres = np.array([np.mean([c for c, _ in by_window[k]]) for k in sorted(by_window)])
-            values = np.array([np.median([v for _, v in by_window[k]]) for k in sorted(by_window)])
-            shift = lambda t, c=centres, v=values: float(np.interp(t, c, v))  # noqa: E731
-            print(f"one clock drifting from {values.min():+.3f} to {values.max():+.3f} s: {', '.join(names)} "
-                  f"(per-window lag {[round(float(v), 3) for v in values]})")
+            if not args.drift:
+                unfixable.append(f"side {number}: windows disagree by up to {worst:.3f} s (> {tolerance:.3f} s)")
+                continue
+            # a drifting side: its lag piecewise linear through the members' per-window lags, flat past its end windows
+            centres = np.array([c for c, _ in max(members.values(), key=len)])
+            values = np.array([np.median([np.interp(c, [x for x, _ in m], [v for _, v in m]) for m in members.values()]) for c in centres])
+            pieces.append((side_lag, (centres, values)))
+        if unfixable:
+            print(f"one clock off by {lag:+.3f} s: {', '.join(names)}; {'; '.join(unfixable)}: "
+                  "not a constant offset, not fixed (--drift moves it by its lag at each time)")
+            status = 1
+            continue
+        piece_lag = lambda piece, t: piece[0] if piece[1] is None else float(np.interp(t, *piece[1]))  # noqa: E731
+        # a side starts, in the clock's own stamps, where the pause began plus the side before's lag there
+        bounds = [a + piece_lag(pieces[k], a) for k, (a, _) in enumerate(cuts)]
+        shift = lag if len(pieces) == 1 and pieces[0][1] is None else (
+            lambda t, p=pieces, e=bounds: piece_lag(p[int(np.searchsorted(e, t, "right"))], t))
+        for number, (piece, after) in enumerate(zip(pieces, [None] + cuts), 1):
+            where = "" if not cuts else f"side {number} of {len(pieces)}{f' (pause {after[0]:.2f}..{after[1]:.2f})' if after else ''}: "
+            if piece[1] is None:
+                print(f"one clock {where}off by {piece[0]:+.3f} s: {', '.join(names)}")
+            else:
+                print(f"one clock {where}drifting from {piece[1][1].min():+.3f} to {piece[1][1].max():+.3f} s: {', '.join(names)} "
+                      f"(per-window lag {[round(float(v), 3) for v in piece[1][1]]})")
         if args.streams and set(names) <= set(args.streams):
             # named streams motion cannot time (map-frame clouds, outputs stamped from this clock) move with it
             timed_names = {t[0] for t in timed} | {reference}
