@@ -6,17 +6,29 @@ messages is matched against every on-clock stream, and the offset is the 1 ms bi
 on another stream's timestamps. All off-clock streams that share a time base (start within an hour of each other) move
 by that one offset. --fix rewrites the rows' ts and every `ts` inside each message, in place (no backup is kept).
 
-    dtk data clocks recording.db          # report
-    dtk data clocks recording.db --fix    # move the off-clock streams onto the recording's clock
+Streams on the recording's clock can still sit a fraction of a second apart (a sensor stamping on arrival). Each odometry
+stream's heading rate, and with --clouds each point-cloud stream's (scan-to-scan ICP heading), is matched against the
+busiest odometry's in four two-minute windows spread across the recording; a stream is late when every window finds the same lag (within one message
+period of either stream, the finest a lag can be measured) and that lag is more than one such period. --fix moves it
+back by its median lag.
+
+    dtk data clocks recording.db                  # report
+    dtk data clocks recording.db --clouds         # also time the point clouds by their own motion (slower)
+    dtk data clocks recording.db --fix [--clouds] # move off-clock and late streams onto the recording's clock
+    dtk data clocks recording.db --fix --clouds --streams a b   # fix only the clock made of streams a and b
+    dtk data clocks recording.db --fix --clouds --windows 12 --drift --streams a b   # a drifting clock: its lag at each time
 """
 
 import argparse
+import concurrent.futures
 import importlib
+import os
 import json
 import sqlite3
 import sys
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 HOUR = 3600.0  # streams of one recording never sit an hour apart on one clock
@@ -100,6 +112,221 @@ def measure_offset(db, info, off_group, on_group, hz=50, window=120.0):
     return best
 
 
+
+
+def heading_grid(times, yaw, grid):
+    return np.gradient(np.interp(grid, times, np.unwrap(yaw)), grid[1] - grid[0])
+
+
+def pose_heading(db, name):
+    """(times, heading) of a stream's pose columns: the yaw of its frame's x axis."""
+    rows = np.array(db.execute(
+        f'SELECT ts, pose_qx, pose_qy, pose_qz, pose_qw FROM "{name}" WHERE ts > 0 AND pose_qw IS NOT NULL ORDER BY ts'
+    ).fetchall(), dtype=float)
+    if len(rows) < 100:
+        return None
+    forward = Rotation.from_quat(rows[:, 1:5]).apply([1.0, 0.0, 0.0])
+    return rows[:, 0], np.arctan2(forward[:, 1], forward[:, 0])
+
+
+def scan_yaw(a, b, reach):
+    """Yaw (rad) turning scan b onto scan a: 2-D point-to-point ICP of their points within the scan's own reach."""
+    tree = cKDTree(a)
+    theta, shift = 0.0, np.zeros(2)
+    for _ in range(20):
+        c, s = np.cos(theta), np.sin(theta)
+        moved = b @ np.array([[c, s], [-s, c]]) + shift
+        d, i = tree.query(moved, distance_upper_bound=reach / 10)
+        ok = np.isfinite(d)
+        if ok.sum() < 30:
+            return np.nan
+        p, q = b[ok], a[i[ok]]
+        pm, qm = p.mean(0), q.mean(0)
+        h = (p - pm).T @ (q - qm)
+        theta = np.arctan2(h[0, 1] - h[1, 0], h[0, 0] + h[1, 1])
+        rotation = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+        shift = qm - rotation @ pm
+    return theta
+
+
+
+
+def chunk_steps(job):
+    """[(midpoint time, scan-to-scan ICP yaw)] of a run of consecutive scans, decoded in a pool worker."""
+    module, cls, reach, rows, scan_points = job
+    payload = getattr(importlib.import_module(module), cls)
+    times, clouds = [], []
+    for ts, blob in rows:
+        points = np.asarray(payload.lcm_decode(blob).points_f32(), float)[:, :2]
+        if len(points) > scan_points:
+            points = points[np.random.default_rng(int(ts * 1e3) % 2**32).choice(len(points), scan_points, replace=False)]
+        times.append(ts)
+        clouds.append(points)
+    if reach is None:
+        reach = float(np.median([np.percentile(np.linalg.norm(c, axis=1), 95) for c in clouds if len(c)]))
+    return [((ta + tb) / 2, scan_yaw(a, b, reach) if len(a) and len(b) else np.nan)
+            for ta, a, tb, b in zip(times, clouds, times[1:], clouds[1:])]
+
+
+def cloud_heading(db, name, module, cls, windows, scan_points):
+    """(times, heading) of a body-frame cloud stream inside `windows`: its scan-to-scan ICP yaws summed, across the cores."""
+    rows = []
+    for start, end in windows:
+        rows.append(db.execute(f'SELECT t.ts, b.data FROM "{name}" t JOIN "{name}_blob" b ON b.id = t.id WHERE t.ts BETWEEN ? AND ? ORDER BY t.ts', (start, end)).fetchall())
+    rows = [r for r in rows if len(r) >= 10]
+    if not rows:
+        return None
+    workers = os.cpu_count() or 1
+    jobs = []
+    for window in rows:
+        size = max(2, -(-len(window) // workers))
+        for k in range(0, len(window) - 1, size - 1):
+            jobs.append((module, cls, None, window[k:k + size], scan_points))
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+        steps = [step for part in pool.map(chunk_steps, jobs) for step in part]
+    steps.sort()
+    middles = np.array([t for t, _ in steps])
+    if len(middles) < 100:
+        return None
+    return middles, np.cumsum([y if np.isfinite(y) else 0.0 for _, y in steps])
+
+
+
+
+def first_message(db, info, name):
+    module, cls = info[name]["config"]["payload_module"].rsplit(".", 1)
+    row = db.execute(f'SELECT b.data FROM "{name}" t JOIN "{name}_blob" b ON b.id = t.id ORDER BY t.ts LIMIT 1').fetchone()
+    return getattr(importlib.import_module(module), cls).lcm_decode(row[0]) if row else None
+
+
+def fixed_frames(db, info, odometry):
+    """The odometry streams' fixed frames (their header frame_id)."""
+    out = []
+    for n in odometry:
+        try:
+            message = first_message(db, info, n)
+            out.append(getattr(message, "frame_id", None))
+        except ImportError:
+            pass
+    return out
+
+
+def tf_parents(db, info):
+    """{child frame: parent frames} of every tf edge (the first message of each tf stream's every row is not needed:
+    the distinct edges are read from a sample of its rows)."""
+    parents = {}
+    for name in tf_streams(info):
+        module, cls = info[name]["config"]["payload_module"].rsplit(".", 1)
+        try:
+            payload = getattr(importlib.import_module(module), cls)
+        except ImportError:
+            continue
+        count = info[name]["count"]
+        step = max(1, count // 2000)
+        for (blob,) in db.execute(f'SELECT data FROM "{name}_blob" WHERE id % ? = 0 OR id < 50', (step,)):
+            message = payload.lcm_decode(blob)
+            if not hasattr(message, "transforms"):
+                break
+            for transform in message.transforms:
+                parents.setdefault(transform.child_frame_id, set()).add(transform.frame_id)
+    return parents
+
+
+def cloud_frame(db, info, name):
+    try:
+        message = first_message(db, info, name)
+    except ImportError:
+        return None
+    return getattr(message, "frame_id", None) if message is not None else None
+
+
+def late_streams(db, info, group, args):
+    """Each stream's (name, median lag, spread, period, windows, median r, per-window lags) vs the busiest odometry; + = late."""
+    odometry = sorted((n for n in group if info[n]["config"]["payload_module"].endswith(".Odometry")), key=lambda n: -info[n]["count"])
+    if not odometry:
+        return None, []
+    reference = odometry[0]
+    found = pose_heading(db, reference)
+    if found is None:
+        return reference, []
+    t_ref, h_ref = found
+    candidates = [(n, "pose") for n in odometry[1:]]
+    if args.clouds:
+        # a cloud in an odometry's fixed frame (a re-registered map cloud) does not turn with the body: skip it
+        fixed = set(fixed_frames(db, info, odometry))
+        parents = tf_parents(db, info)
+        frontier = list(fixed)
+        while frontier:
+            frame = frontier.pop()
+            for parent in parents.get(frame, ()):
+                if parent not in fixed:
+                    fixed.add(parent)
+                    frontier.append(parent)
+        candidates += [(n, "cloud") for n in group if info[n]["config"]["payload_module"].endswith(".PointCloud2") and cloud_frame(db, info, n) not in fixed]
+    period = lambda times: float(np.median(np.diff(times)))  # noqa: E731
+    # a sub-second lag is searched out to a second, and each window keeps that clear at its ends
+    reach_s = margin = 1.0
+    window_s = args.window_s
+    out = []
+    for name, kind in candidates:
+        start, end = max(info[name]["start"], t_ref[0]) + margin, min(info[name]["end"], t_ref[-1]) - margin
+        if end - start < 2 * window_s:
+            continue
+        starts = np.linspace(start, end - window_s, args.windows)
+        windows = [(s - margin, s + window_s + margin) for s in starts]
+        if kind == "pose":
+            found = pose_heading(db, name)
+        else:
+            module, cls = info[name]["config"]["payload_module"].rsplit(".", 1)
+            try:
+                importlib.import_module(module)
+                found = cloud_heading(db, name, module, cls, windows, args.scan_points)
+            except ImportError:
+                found = None
+        if found is None:
+            continue
+        times, heading = found
+        # the grid the rates are compared on: twice as fine as the faster stream's messages
+        hz = 2.0 / min(period(times), period(t_ref))
+        lags = []
+        reach = int(reach_s * hz)
+        for s in starts:
+            grid = np.arange(s - reach_s, s + window_s + reach_s, 1 / hz)
+            inside = (times >= s - margin) & (times <= s + window_s + margin)
+            if inside.sum() < 10:
+                continue
+            rate = heading_grid(times[inside], heading[inside], grid)
+            rate_ref = heading_grid(t_ref, h_ref, grid)
+            n = int(window_s * hz)
+            a = rate_ref[reach:reach + n]
+            if a.std() == 0:
+                continue
+            scores = [np.corrcoef(a, rate[reach + k:reach + k + n])[0, 1] for k in range(-reach, reach + 1)]
+            peak = int(np.argmax(scores))
+            # the peak between grid steps: the vertex of the parabola through it and its neighbours
+            shift = 0.0
+            if 0 < peak < len(scores) - 1:
+                left, middle, right = scores[peak - 1], scores[peak], scores[peak + 1]
+                curve = left - 2 * middle + right
+                if curve < 0:
+                    shift = 0.5 * (left - right) / curve
+            lags.append((scores[peak], (peak - reach + shift) / hz, s + window_s / 2))
+        if len(lags) < 2:
+            continue
+        values = np.array([lag for _, lag, _ in lags])
+        if os.environ.get("DTK_CLOCKS_VERBOSE"):
+            print(f"  {name}: per-window lag {[round(float(v), 3) for v in values]}, r {[round(float(r), 2) for r, _, _ in lags]}")
+        resolution = max(period(times), period(t_ref))
+        out.append((name, float(np.median(values)), float(np.max(np.abs(values - np.median(values)))), resolution, len(lags),
+                    float(np.median([r for r, _, _ in lags])), [(centre, lag) for _, lag, centre in lags]))
+    return reference, out
+
+
+def as_lag(offset):
+    """A constant offset, or a lag(t) function, as a function of time."""
+    return offset if callable(offset) else (lambda t: offset)
+
+
 def shift_payloads(db, name, config, offset):
     module, cls = config["payload_module"].rsplit(".", 1)
     try:
@@ -126,17 +353,146 @@ def shift_object(obj, offset, seen=None):
         for each in obj:
             shift_object(each, offset, seen)
         return
-    if isinstance(getattr(obj, "ts", None), float) and obj.ts > offset:
-        obj.ts -= offset
+    lag = as_lag(offset)
+    if isinstance(getattr(obj, "ts", None), float) and obj.ts > lag(obj.ts):
+        obj.ts -= lag(obj.ts)
     for key, value in list(getattr(obj, "__dict__", {}).items()):
         if key != "ts" and (isinstance(value, (list, tuple)) or hasattr(value, "__dict__")):
             shift_object(value, offset, seen)
 
 
+def tf_streams(info):
+    return [n for n in info if info[n]["config"]["payload_module"].endswith("TFMessage")]
+
+
+def edges_from(db, info, moved, unmoved):
+    """{tf stream: edges} whose stamps match a moved stream's row times more than any unmoved one's (static mounts never)."""
+    stamps_of = lambda names: {n: set(r[0] for r in db.execute(f'SELECT ts FROM "{n}"')) for n in names}  # noqa: E731
+    moved_stamps, unmoved_stamps = stamps_of(moved), stamps_of([n for n in unmoved if n not in tf_streams(info)])
+    out = {}
+    for name in tf_streams(info):
+        module, cls = info[name]["config"]["payload_module"].rsplit(".", 1)
+        payload = getattr(importlib.import_module(module), cls)
+        by_edge = {}
+        for (blob,) in db.execute(f'SELECT data FROM "{name}_blob"'):
+            message = payload.lcm_decode(blob)
+            if not hasattr(message, "transforms"):
+                break
+            for transform in message.transforms:
+                by_edge.setdefault((transform.frame_id, transform.child_frame_id), []).append(transform.ts)
+        chosen = set()
+        for edge, stamps in by_edge.items():
+            if len(stamps) < 2:
+                continue
+            share = lambda table: max((sum(t in s for t in stamps) for s in table.values()), default=0)  # noqa: E731
+            if share(moved_stamps) > share(unmoved_stamps):
+                chosen.add(edge)
+        if chosen:
+            out[name] = chosen
+    return out
+
+
+def shift_tf_edges(db, name, config, edges, offset):
+    """Move `edges`' transforms in tf stream `name` by -offset (a row only when all its transforms move); (transforms, rows)."""
+    module, cls = config["payload_module"].rsplit(".", 1)
+    payload = getattr(importlib.import_module(module), cls)
+    moved = rows = 0
+    for row_id, blob in db.execute(f'SELECT id, data FROM "{name}_blob"').fetchall():
+        message = payload.lcm_decode(blob)
+        hits = [t for t in message.transforms if (t.frame_id, t.child_frame_id) in edges]
+        if not hits:
+            continue
+        lag = as_lag(offset)
+        for transform in hits:
+            transform.ts -= lag(transform.ts)
+        moved += len(hits)
+        db.execute(f'UPDATE "{name}_blob" SET data = ? WHERE id = ?', (message.lcm_encode(), row_id))
+        if len(hits) == len(message.transforms):
+            (ts,) = db.execute(f'SELECT ts FROM "{name}" WHERE id = ?', (row_id,)).fetchone()
+            db.execute(f'UPDATE "{name}" SET ts = ? WHERE id = ?', (ts - lag(ts), row_id))
+            rows += 1
+    return moved, rows
+
+
+def sub_second(db, args, info, on_group):
+    """Report (and with --fix move) the streams on the recording's clock stamped a constant fraction of a second off.
+    Off streams whose lags agree (within the slower one's message period) are one clock: they move together by their
+    median lag, with the tf edges stamped from them; constant = every window of every member within the group's slowest
+    message period of that median."""
+    reference, timed = late_streams(db, info, on_group, args)
+    status = 0
+    off = []
+    per_window = {}
+    for name, lag, spread, resolution, windows, r, measured in timed:
+        per_window[name] = measured
+        verdict = "on time" if abs(lag) <= resolution else "late" if lag > 0 else "early"
+        print(f"{verdict}: {name} {lag:+.3f} s vs {reference} ({windows} windows within {spread:.3f} s, resolution {resolution:.3f} s, median r {r:.2f})")
+        if abs(lag) > resolution:
+            off.append((name, lag, spread, resolution))
+    groups = []
+    for item in sorted(off, key=lambda x: x[1]):
+        for group in groups:
+            if all(abs(item[1] - g[1]) <= max(item[3], g[3]) for g in group):
+                group.append(item)
+                break
+        else:
+            groups.append([item])
+    for group in groups:
+        names = [g[0] for g in group]
+        lag = float(np.median([g[1] for g in group]))
+        tolerance = max(g[3] for g in group)
+        worst = max(abs(g[1] - lag) + g[2] for g in group)
+        shift = lag
+        if worst > tolerance:
+            if not args.drift:
+                print(f"one clock off by {lag:+.3f} s: {', '.join(names)}; windows disagree by up to {worst:.3f} s (> {tolerance:.3f} s): "
+                      "not a constant offset, not fixed (--drift moves it by its lag at each time)")
+                status = 1
+                continue
+                # a drifting clock: its lag piecewise linear through the members' per-window medians, flat past the end windows
+            by_window = {}
+            for name in names:
+                for k, (centre, value) in enumerate(per_window[name]):
+                    by_window.setdefault(k, []).append((centre, value))
+            centres = np.array([np.mean([c for c, _ in by_window[k]]) for k in sorted(by_window)])
+            values = np.array([np.median([v for _, v in by_window[k]]) for k in sorted(by_window)])
+            shift = lambda t, c=centres, v=values: float(np.interp(t, c, v))  # noqa: E731
+            print(f"one clock drifting from {values.min():+.3f} to {values.max():+.3f} s: {', '.join(names)} "
+                  f"(per-window lag {[round(float(v), 3) for v in values]})")
+        edges = edges_from(db, info, names, [n for n in info if n not in names])
+        described = "; ".join(f"{t}: {', '.join(f'{a}->{b}' for a, b in sorted(e))}" for t, e in edges.items())
+        print(f"one clock off by {lag:+.3f} s (median): {', '.join(names)}" + (f" (and tf edges {described})" if edges else ""))
+        if not args.fix:
+            status = 1
+            continue
+        if args.streams and not set(names) <= set(args.streams):
+            print(f"  not fixed: --streams names {', '.join(args.streams)}, this clock is {', '.join(names)}")
+            status = 1
+            continue
+        moved_by = "by its lag at each time" if callable(shift) else f"by {-lag:+.3f} s"
+        lag_of = as_lag(shift)
+        for name in names:
+            rows = db.execute(f'SELECT id, ts FROM "{name}"').fetchall()
+            db.executemany(f'UPDATE "{name}" SET ts = ? WHERE id = ?', [(ts - lag_of(ts), row_id) for row_id, ts in rows])
+            n = shift_payloads(db, name, info[name]["config"], shift)
+            print(f"  fixed {name}: {n} rows moved {moved_by}")
+        for name, chosen in edges.items():
+            moved, rows = shift_tf_edges(db, name, info[name]["config"], chosen, shift)
+            print(f"  fixed {name}: {moved} transforms ({rows} rows) moved {moved_by}")
+        db.commit()
+    return status
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("recording")
-    parser.add_argument("--fix", action="store_true", help="move the off-clock streams onto the recording's clock")
+    parser.add_argument("--fix", action="store_true", help="move the off-clock and late streams onto the recording's clock")
+    parser.add_argument("--clouds", action="store_true", help="also time the point-cloud streams by their scan-to-scan motion")
+    parser.add_argument("--windows", type=int, default=4, help="windows spread evenly over the recording that the sub-second lag is measured in")
+    parser.add_argument("--window-s", type=float, default=120.0, help="each window's length (s)")
+    parser.add_argument("--scan-points", type=int, default=800, help="points per scan its ICP heading uses (--clouds); the cost grows with them")
+    parser.add_argument("--drift", action="store_true", help="with --fix: a clock whose lag drifts moves by its lag at each time (piecewise linear through the windows)")
+    parser.add_argument("--streams", nargs="*", default=[], help="with --fix: fix only the clocks made of these streams (each clock moves whole, with its tf edges)")
     args = parser.parse_args()
     db = sqlite3.connect(args.recording)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name = '_streams'").fetchone():
@@ -147,9 +503,6 @@ def main():
         print(f"{args.recording}: no non-empty streams")
         return 0
     on_group, off_groups = split_clocks(info)
-    if not off_groups:
-        print(f"clocks ok: all {len(info)} non-empty streams share one clock")
-        return 0
     status = 0
     for off_group in off_groups:
         best = measure_offset(db, info, off_group, on_group)
@@ -161,6 +514,10 @@ def main():
         off, on, offset, spread, score, windows = best
         print(f"off clock by {offset:+.3f} s: {', '.join(off_group)} (motion of {off} vs {on}: {windows} windows agree within {spread:.3f} s, median r {score:.2f})")
         if not args.fix:
+            status = 1
+            continue
+        if args.streams and not set(off_group) <= set(args.streams):
+            print(f"  not fixed: --streams names {', '.join(args.streams)}, this clock is {', '.join(off_group)}")
             status = 1
             continue
         for name in off_group:
@@ -175,8 +532,16 @@ def main():
             n = shift_payloads(db, name, info[name]["config"], offset)
             db.commit()
             print(f"  fixed {name}: {n} rows")
+    # then sub-second, over every stream now on the recording's clock: an hour-scale fix found by coinciding stamps can
+    # still be off by whole message periods, which motion settles
+    if args.fix or not off_groups:
+        info = streams(db)
+        on_group, _ = split_clocks(info)
+    status |= sub_second(db, args, info, on_group)
+    if not off_groups:
+        print(f"clocks ok to the hour: all {len(info)} non-empty streams share one time base")
     if status and not args.fix:
-        print(f"fix with: dtk data clocks {args.recording} --fix")
+        print(f"fix with: dtk data clocks {args.recording} --fix{' --clouds' if args.clouds else ''}")
     return status
 
 
