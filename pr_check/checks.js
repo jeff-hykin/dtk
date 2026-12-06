@@ -1,10 +1,25 @@
-// pr_check's checkers live in dimstack (verifiers/pr_check/, one file each) and any folders listed in dtk's config (skill: pr_check_add_check).
+// pr_check's checkers live in dimstack (verifiers/jeff-hykin/pr_check/, one file each) and any folders listed in dtk's config (skill: pr_check_add_check).
 import { configRelative, dimstack, loadConfig } from "../config.js"
+
+/** dimstack's checker folder; a clone from before the move to verifiers/jeff-hykin/ still has them at verifiers/pr_check/. */
+async function dimstackCheckers() {
+    const root = await dimstack()
+    for (const folder of ["verifiers/jeff-hykin/pr_check", "verifiers/pr_check"]) {
+        try {
+            if (Deno.statSync(`${root}/${folder}`).isDirectory) {
+                return `${root}/${folder}/`
+            }
+        } catch {
+            continue
+        }
+    }
+    return `${root}/verifiers/jeff-hykin/pr_check/`
+}
 
 /** Every checker from the config's pr_check.checkers (files, folders or URLs; default: dimstack's), minus pr_check.disabled. */
 export async function loadChecks() {
     const config = loadConfig().pr_check ?? {}
-    const sources = config.checkers ?? [`${await dimstack()}/verifiers/pr_check/`]
+    const sources = config.checkers ?? [await dimstackCheckers()]
     const checks = []
     const errors = []
     for (const entry of sources) {

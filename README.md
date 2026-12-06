@@ -298,7 +298,7 @@ still run. Each PR gets `/tmp/dimos/prs/<number>/` (`$DIMOS_PR_DIR`): a checkout
 blueprint graphs, flags marked addressed, and its exception list with the reviewer's verdict
 (`--exception-review pass|fail`).
 
-Checkers live in the team's dimstack repo, `verifiers/pr_check/`, one file each, so anyone can add one; dtk clones
+Checkers live in the team's dimstack repo, `verifiers/jeff-hykin/pr_check/`, one file each, so anyone can add one; dtk clones
 dimstack into its cache the first time (it's private: `gh auth login`). dtk's config,
 `~/.config/dtk/config.json` (`$DTK_CONFIG`; `dtk config` shows it), can point at your own clone
 (`"dimstack": "~/repos/dimstack"`), use other folders (`"pr_check": {"checkers": [...]}`), or turn checkers off
