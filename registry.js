@@ -190,6 +190,15 @@ export const tools = [
         permissions: [...denoRecordingPermissions, "--allow-run"],
     },
     {
+        name: "urdf_to_usd",
+        kind: "python",
+        description:
+            "Turn URDFs/xacros (or a dimos RobotModel call) into dimos skeleton USDs: links, UsdPhysics joints with limits and speed limits, PhysX mimic joints, and every mesh once in a shared meshes.usdc (needs a dimos checkout)",
+        entry: "tools/urdf_to_usd.py",
+        needsDimosModule: "dimos/utils/usd_utils/skeleton.py",
+        withPackages: ["trimesh"],
+    },
+    {
         name: "mcap_edit",
         kind: "python",
         description: "Rename or delete topics and tf edges in an .mcap without copying it (needs uv)",

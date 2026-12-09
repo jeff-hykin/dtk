@@ -58,6 +58,7 @@ let cli = new Command()
     .example("what is wrong with its tf", "dtk data tf full_check drive.db")
     .example("run a blueprint readably", "dtk run <blueprint>")
     .example("what is on the wire", "dtk constellation")
+    .example("a robot USD from its URDF", "dtk urdf_to_usd out/ --robot robot.urdf robot")
     .action(function () {
         this.showHelp()
     })
