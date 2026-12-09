@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Turn URDFs (or xacros) and their meshes into dimos skeleton USDs: one prim per link, UsdPhysics joints with their limits and speed limits, PhysX mimic joints for joints that follow another, and every mesh in one shared library layer the skeletons reference by prim, pinned by its sha256.
-
-  dtk urdf_to_usd out/ --robot robot.urdf robot
-  dtk urdf_to_usd dimos/robot/xarm/assets --root xarm \
-      --robot 'dimos.robot.manipulators.xarm.config:xarm_model("xarm6", "xarm")' xarm6 \
-      --robot 'dimos.robot.manipulators.xarm.config:xarm_model("xarm7", "xarm")' xarm7
-
-Each --robot is SOURCE NAME: SOURCE is a .urdf / .xacro file, or `module:callable(args)` giving a dimos RobotModel. Writes <out>/<NAME>.usda per robot and one <out>/meshes.usdc holding every mesh once (robots sharing a mesh file share its prim).
-"""
+"""Turn URDFs (or xacros) and their meshes into dimos skeleton USDs, every mesh once in a shared meshes.usdc."""
 
 from __future__ import annotations
 
@@ -27,6 +19,16 @@ import trimesh
 from dimos.robot.assets.model import JointDescription, RobotModel, UsdModel
 from dimos.utils.usd_utils.pxr import load_pxr
 from dimos.utils.usd_utils.skeleton import usd_with_hashes
+
+EXAMPLES = """examples:
+  dtk urdf_to_usd out/ --robot robot.urdf robot
+  dtk urdf_to_usd dimos/robot/xarm/assets --root xarm \\
+      --robot 'dimos.robot.manipulators.xarm.config:xarm_model("xarm6", "xarm")' xarm6 \\
+      --robot 'dimos.robot.manipulators.xarm.config:xarm_model("xarm7", "xarm")' xarm7
+
+Each robot gets <out>/<NAME>.usda: one prim per link, UsdPhysics joints with their limits and speed limits
+(physxJoint:maxJointVelocity), PhysX mimic joints for joints that follow another. All robots of one call share
+<out>/meshes.usdc, each mesh file stored once and referenced by prim, sha256-pinned in the skeletons."""
 
 _AXES = {(1, 0, 0): "X", (0, 1, 0): "Y", (0, 0, 1): "Z"}
 
@@ -217,7 +219,9 @@ def urdf_to_usd(model: RobotModel, out_dir: Path, name: str, root: str, library:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("out_dir", type=Path)
     parser.add_argument("--robot", nargs=2, action="append", required=True, metavar=("SOURCE", "NAME"), help="a .urdf / .xacro file or module:callable(args) giving a dimos RobotModel, and the .usda's name")
     parser.add_argument("--root", help="the prim every frame sits under (default: each robot's NAME)")
