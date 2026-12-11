@@ -83,7 +83,10 @@ def load_blueprint(names: list[str]):
         ]
     if not blueprint_names:
         raise ValueError("no blueprint named")
-    return autoconnect(*map(get_by_name_or_exit, blueprint_names))
+    blueprint = autoconnect(*map(get_by_name_or_exit, blueprint_names))
+    # newer branches build a MetaBlueprint whose modules exist only once solidified
+    solidify = getattr(blueprint, "solidify", None)
+    return solidify() if callable(solidify) else blueprint
 
 
 def atom_name(atom) -> str:
@@ -128,7 +131,8 @@ def check_blueprint(blueprint) -> int:
     complaints = 0
 
     for topic, writers in sorted(produced.items()):
-        if len(writers) > 1:
+        # every module that owns a frame publishes on tf
+        if len(writers) > 1 and topic != "tf":
             say(f"Warning, possible topic fighting on {topic} with {sorted(writers)}")
             complaints += 1
 
@@ -143,9 +147,12 @@ def check_blueprint(blueprint) -> int:
 
     loose_outputs = danglers(produced, consumed)
     loose_inputs = danglers(consumed, produced)
+    # a misspelling pairs one output with one input; a type many loose streams share is just unwired
+    def same_type(topic, others):
+        return [other for other in others if types.get(other) is types.get(topic)]
     for output in sorted(loose_outputs):
-        for input_topic in sorted(loose_inputs):
-            if types.get(output) is not types.get(input_topic):
+        for input_topic in same_type(output, sorted(loose_inputs)):
+            if len(same_type(input_topic, loose_outputs)) != 1 or len(same_type(output, loose_inputs)) != 1:
                 continue
             say(
                 f"Warning, possible misspelling: {output} "
@@ -526,6 +533,11 @@ def main() -> None:
     parser.add_argument("--isolated", action="store_true",
                         help="keep zenoh on this machine: client sessions through a loopback-only router")
     arguments = parser.parse_args()
+    # REMAINDER swallows our own flags when they come after the blueprint, as the usage line shows them
+    own_flags = {"--check-only", "--no-dtop", "--no-build", "--isolated"}
+    for flag in own_flags & set(arguments.args):
+        setattr(arguments, flag[2:].replace("-", "_"), True)
+    arguments.args = [each for each in arguments.args if each not in own_flags]
 
     if not arguments.args:
         parser.error("need a blueprint")
