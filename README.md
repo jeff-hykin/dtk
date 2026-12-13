@@ -259,7 +259,6 @@ dtk finds the checkout that has it — so `db_to_mcap` works without `DIMOS_REPO
 dtk gen_blue                # regenerate all_blueprints.py; only inside a dimos checkout
 ```
 
-<<<<<<< HEAD
 ### Drawing a blueprint
 
 ```sh
@@ -276,7 +275,7 @@ blueprint sets on it, and a link to its source.
 
 The page template is `graph/index.html`, built from `graph/src/` against a dimos-react checkout:
 `deno run -A graph/build.js ~/repos/dimos-react`.
-=======
+
 ### Checking a PR
 
 ```sh
@@ -327,7 +326,33 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 
 The skills live in dimstack (`skills/jeff-hykin/`); `dtk skills install` pulls dimstack and copies them. A new one
 also needs its name in `commands/skills.js`.
->>>>>>> jeff/feat/skills
+
+### One change across every Desktop app
+
+```sh
+dtk apps list                                              # the App Store's app repos and default branches
+dtk apps each -- sh -c 'echo "# test" >> dimos.yaml'       # dry run: each diff, and `dimos-desktop app check`
+dtk apps each --diff -- dtk apps yaml-edit fix.js          # edit every dimos.yaml with a script
+dtk apps each --push -m "dimos.yaml: ..." -- dtk apps yaml-edit fix.js   # commit and push to each default branch
+```
+
+The apps are the App Store's built-in catalog (`src/apps/catalog.yaml` in dimensionalOS/dimos-desktop, read with
+`gh`), minus archived repos; `--repo owner/name` adds one, `--only a,b` picks some. `each` clones or fetches each
+repo into `~/.cache/dtk/apps/<repo>`, resets it to its default branch, runs the command there (with
+`DTK_APP_NAME`/`DTK_APP_REPO` set), and shows `git diff --stat` (`--diff` for all of it) and the app check, all
+repos at once. Nothing is committed without `--push`, which also refuses a repo whose check fails (`--skip-check`),
+rebases when someone pushed meanwhile, never forces, and prints each commit's URL.
+
+`yaml-edit` runs a script on `./dimos.yaml` and keeps its comments and layout; only lines next to the edit that
+the YAML writer would reflow can change (it says so). The script:
+
+```js
+// fix.js: `doc` is a yaml Document (https://eemeli.org/yaml/#documents), `app` is { name, repo, path }
+export default (doc, app) => {
+    doc.setIn(["spec-version"], "v2.0")
+    doc.deleteIn(["theme"])
+}
+```
 
 ### Managing what is downloaded
 

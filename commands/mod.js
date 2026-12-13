@@ -1,6 +1,7 @@
 // The built-in commands of dtk itself. Sub-tools are listed in ../registry.js
 // instead, and are dispatched before cliffy ever sees the arguments.
 
+import apps from "./apps.js"
 import bench from "./bench.js"
 import chat from "./chat.js"
 import config from "./config.js"
@@ -44,6 +45,7 @@ export const commands = [
     who,
     websdk,
     frontend,
+    apps,
     drive,
     skills,
     list,
