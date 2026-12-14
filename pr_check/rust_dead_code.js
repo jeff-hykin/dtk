@@ -28,6 +28,14 @@ function resolveInCheckout(crate, fileName) {
 }
 
 for (const crate of crates) {
+    // a crate the PR moved or deleted has no folder in the checkout; cargo can't run there
+    try {
+        Deno.statSync(`${checkout}/${crate}/Cargo.toml`)
+    } catch {
+        report.crates[crate] = "missing"
+        save()
+        continue
+    }
     const result = await $`cargo check --all-targets --message-format=json --manifest-path ${`${checkout}/${crate}/Cargo.toml`}`
         .env({ CARGO_TARGET_DIR: targetDir }).cwd(`${checkout}/${crate}`).quiet().noThrow()
     const warnings = []
@@ -56,7 +64,14 @@ for (const crate of crates) {
 }
 report.status = "done"
 // the build folder is gigabytes per PR and the disk is shared: a next run starts cold (under a minute) rather than keep it
-Deno.removeSync(targetDir, { recursive: true })
+try {
+    Deno.removeSync(targetDir, { recursive: true })
+} catch (error) {
+    // nothing built (every crate missing), or another PR's job already removed it
+    if (!(error instanceof Deno.errors.NotFound)) {
+        throw error
+    }
+}
 report.finished = new Date().toISOString()
 delete report.pid
 save()
