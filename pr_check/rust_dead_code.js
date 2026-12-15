@@ -4,8 +4,8 @@ import $ from "jsr:@david/dax@0.42.0"
 
 const [dir, checkout, head, ...crates] = Deno.args
 const out = `${dir}/rust_dead_code.json`
-// one shared build dir for every PR, so dependencies compile once
-const targetDir = `${Deno.env.get("DTK_CACHE") ?? `${Deno.env.get("HOME")}/.cache/dtk`}/cargo_target`
+// a build dir per PR: a shared one got deleted under a running job when another PR's job finished
+const targetDir = `${Deno.env.get("DTK_CACHE") ?? `${Deno.env.get("HOME")}/.cache/dtk`}/cargo_target/${dir.split("/").filter(Boolean).at(-1)}`
 const report = { head, status: "running", pid: Deno.pid, started: new Date().toISOString(), targetDir, crates: {}, found: [] }
 const save = () => Deno.writeTextFileSync(out, JSON.stringify(report, null, 1))
 save()
@@ -67,9 +67,9 @@ report.status = "done"
 try {
     Deno.removeSync(targetDir, { recursive: true })
 } catch (error) {
-    // nothing built (every crate missing), or another PR's job already removed it
+    // nothing built (every crate missing); anything else still finishes the report
     if (!(error instanceof Deno.errors.NotFound)) {
-        throw error
+        report.cleanupError = String(error)
     }
 }
 report.finished = new Date().toISOString()
