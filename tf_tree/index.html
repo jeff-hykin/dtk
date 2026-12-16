@@ -623,8 +623,8 @@ function renderPanel(tree) {
     for (const item of tree.errors || []) {
         warnings.push(`<div class="bad">${esc(item.module)} (${esc(item.class)}): ${esc(item.error)}</div>`)
     }
-    for (const item of problems.two_parents || []) {
-        warnings.push(`<div class="bad">${esc(item.frame)} has two parents: ${Object.entries(item.parents).map(([parent, names]) => `${esc(parent)} (${esc(names.join(", "))})`).join(", ")}</div>`)
+    for (const item of problems.multiple_paths || []) {
+        warnings.push(`<div class="bad">${esc(item.edge[0])} → ${esc(item.edge[1])} (${esc(item.modules.join(", "))}) makes a second path between them; the first: ${esc(item.other_path.join(" — "))}</div>`)
     }
     for (const item of problems.shared_edges || []) {
         warnings.push(`<div class="warn">${esc(item.parent)} → ${esc(item.child)} is declared by several modules: ${esc(item.modules.join(", "))}</div>`)

@@ -66,7 +66,7 @@ export default new Command()
                 const picked = Object.entries(tree.choices).map(([choice, option]) => `${choice}=${option}`).join(" ")
                 const undeclared = (tree.undeclared?.length ? `, ${tree.undeclared.length} undeclared tf publishers` : "") + (tree.errors?.length ? `, ${tree.errors.length} modules not read` : "")
                 const problems = tree.problems ?? {}
-                const broken = (problems.two_parents?.length ?? 0) + (problems.extra_roots?.length ?? 0) + (problems.shared_edges?.length ?? 0)
+                const broken = (problems.multiple_paths?.length ?? 0) + (problems.extra_roots?.length ?? 0) + (problems.shared_edges?.length ?? 0)
                 console.log(dim(`  ${blueprint.blueprint}${picked ? ` ${picked}` : ""}: ${tree.error ? `does not solidify: ${tree.error}` : `${tree.edges.length} edges${undeclared}${broken ? `, ${broken} tree problems` : ""}`}`))
             }
         }

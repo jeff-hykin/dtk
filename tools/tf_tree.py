@@ -257,10 +257,42 @@ def problems(edges) -> dict:
     parents = defaultdict(lambda: defaultdict(list))
     for edge in edges:
         parents[edge["child"]][edge["parent"]].append(edge["module"])
-    two_parents = [
-        {"frame": child, "parents": {parent: names for parent, names in by_parent.items()}}
-        for child, by_parent in sorted(parents.items()) if len(by_parent) > 1
-    ]
+    # tf is fine while any two frames are joined by one path: an edge that joins two already-joined frames makes a second
+    links = defaultdict(set)
+    group = {}
+
+    def find(frame):
+        while group.setdefault(frame, frame) != frame:
+            group[frame] = group[group[frame]]
+            frame = group[frame]
+        return frame
+
+    def path(start, end):
+        came = {start: None}
+        queue = [start]
+        while queue:
+            frame = queue.pop(0)
+            if frame == end:
+                break
+            for other in links[frame]:
+                if other not in came:
+                    came[other] = frame
+                    queue.append(other)
+        frames = [end]
+        while came.get(frames[-1]) is not None:
+            frames.append(came[frames[-1]])
+        return frames[::-1]
+
+    multiple_paths = []
+    for parent, child in sorted({(edge["parent"], edge["child"]) for edge in edges}):
+        if find(parent) == find(child):
+            multiple_paths.append(
+                {"edge": [parent, child], "modules": parents[child][parent], "other_path": path(parent, child)}
+            )
+        else:
+            group[find(parent)] = find(child)
+        links[parent].add(child)
+        links[child].add(parent)
     shared = [
         {"parent": parent, "child": child, "modules": names}
         for child, by_parent in sorted(parents.items()) for parent, names in by_parent.items() if len(set(names)) > 1
@@ -289,7 +321,7 @@ def problems(edges) -> dict:
     for root in roots:
         size(root, reached)
     return {
-        "two_parents": two_parents,
+        "multiple_paths": multiple_paths,
         "shared_edges": shared,
         "top": top,
         "extra_roots": [{"frame": root, "frames": sizes[root]} for root in roots if root != top],
