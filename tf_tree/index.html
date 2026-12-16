@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TF Tree</title>
+<style>
+:root {
+    --bg: #fbfbfa; --panel: #f2f1ee; --ink: #1d1d1b; --muted: #6b6a66; --line: #d9d7d1;
+    --node: #ffffff; --node-ring: #4a4945; --mount: #9a9890; --estimate: #c2187a; --static: #3c5a73;
+    --warn: #c25e00; --warn-bg: #fff1e0; --bad: #c62828; --bad-bg: #fdeaea; --hl: #f5c400; --pill-ink: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --bg: #161615; --panel: #20201e; --ink: #ecebe6; --muted: #a3a19a; --line: #3a3936;
+        --node: #2a2a27; --node-ring: #cfcdc6; --mount: #8d8b84; --estimate: #f06bb5; --static: #8fb3d1;
+        --warn: #ffab52; --warn-bg: #3a2a16; --bad: #ff7b7b; --bad-bg: #3d1e1e; --hl: #ffd84d; --pill-ink: #111;
+    }
+}
+:root[data-theme="dark"] {
+    --bg: #161615; --panel: #20201e; --ink: #ecebe6; --muted: #a3a19a; --line: #3a3936;
+    --node: #2a2a27; --node-ring: #cfcdc6; --mount: #8d8b84; --estimate: #f06bb5; --static: #8fb3d1;
+    --warn: #ffab52; --warn-bg: #3a2a16; --bad: #ff7b7b; --bad-bg: #3d1e1e; --hl: #ffd84d; --pill-ink: #111;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; flex-direction: column; }
+header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+header .file { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.choice { display: flex; align-items: center; gap: 6px; }
+.choice b { font-weight: 600; }
+.choice button, select, .tool { background: var(--node); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; font: inherit; cursor: pointer; }
+.choice button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.choice button .def { color: var(--muted); font-size: 11px; }
+.choice button.on .def { color: var(--bg); opacity: .7; }
+main { flex: 1; display: flex; min-height: 0; }
+#stage { flex: 1; position: relative; min-width: 0; }
+#stage svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#stage svg.dragging { cursor: grabbing; }
+#empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 15px; text-align: center; padding: 16px; }
+#tools { position: absolute; top: 8px; left: 8px; display: flex; gap: 6px; }
+aside { width: 380px; max-width: 45vw; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 10px 12px; }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 6px; }
+.warn { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 6px 8px; margin: 4px 0; overflow-wrap: anywhere; }
+.bad { background: var(--bad-bg); color: var(--bad); border-radius: 6px; padding: 6px 8px; margin: 4px 0; overflow-wrap: anywhere; }
+.ok { color: var(--muted); }
+details.pub { border-bottom: 1px solid var(--line); padding: 4px 0; }
+details.pub summary { cursor: pointer; overflow-wrap: anywhere; }
+.badge { display: inline-block; font-size: 10px; border-radius: 9px; padding: 0 6px; margin-left: 4px; border: 1px solid var(--line); color: var(--muted); vertical-align: 1px; }
+.badge.adapter, .badge.nothing { color: var(--warn); border-color: var(--warn); }
+.erow { font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 4px; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.erow:hover, .erow.sel { background: var(--line); }
+.erow .k { color: var(--muted); }
+#detail { background: var(--node); border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
+#detail:empty { display: none; }
+footer { border-top: 1px solid var(--line); padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: 12px; }
+footer .item { display: inline-flex; align-items: center; gap: 6px; }
+.pill { display: inline-block; border-radius: 10px; padding: 0 8px; color: var(--pill-ink); font-size: 11px; font-weight: 600; }
+.status { color: var(--muted); }
+text { fill: var(--ink); }
+.lbl, .elbl { paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+.lbl { font-size: 11px; }
+.elbl { font-size: 10px; fill: var(--muted); }
+.edge { cursor: pointer; }
+.edge.sel path.main, .edge.sel path.outer { stroke: var(--hl) !important; }
+@media (max-width: 760px) {
+    main { flex-direction: column; }
+    aside { width: auto; max-width: none; border-left: 0; border-top: 1px solid var(--line); max-height: 40vh; }
+}
+</style>
+</head>
+<body>
+<header>
+    <h1>TF tree</h1>
+    <span id="blueprintPick"></span>
+    <span id="choices" style="display:flex;flex-wrap:wrap;gap:8px 16px"></span>
+    <span class="status" id="status"></span>
+    <span class="file" id="file"></span>
+</header>
+<main>
+    <div id="stage">
+        <svg id="svg"><defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--estimate)"/></marker>
+        </defs><g id="view"></g></svg>
+        <div id="tools"><button class="tool" id="fit">Fit</button><button class="tool" id="expandAll">Expand groups</button></div>
+        <div id="empty"></div>
+    </div>
+    <aside>
+        <div id="detail"></div>
+        <h2>Warnings</h2>
+        <div id="warnings"></div>
+        <h2>Edges by publisher</h2>
+        <div id="publishers"></div>
+    </aside>
+</main>
+<footer id="legend"></footer>
+<script>
+const DATA = /*TF_DATA*/
+const SVGNS = "http://www.w3.org/2000/svg"
+const $ = (id) => document.getElementById(id)
+// collapse a parent's leaf children into one node when there are at least this many of a kind
+const COLLAPSE_AT = 6
+const LEVEL_HEIGHT = 100
+const state = { blueprint: 0, picks: {}, expanded: new Set(), expandAll: false, selected: null }
+const view = { x: 0, y: 0, k: 1 }
+let current = null
+
+function esc(text) {
+    return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+}
+
+function el(tag, attrs = {}, parent = null) {
+    const node = document.createElementNS(SVGNS, tag)
+    for (const [key, value] of Object.entries(attrs)) {
+        node.setAttribute(key, value)
+    }
+    if (parent) {
+        parent.appendChild(node)
+    }
+    return node
+}
+
+function readHash() {
+    const params = new URLSearchParams(location.hash.slice(1))
+    const name = params.get("blueprint")
+    const index = DATA.blueprints.findIndex((each) => each.blueprint === name)
+    if (index >= 0) {
+        state.blueprint = index
+    }
+    params.delete("blueprint")
+    state.picks = Object.fromEntries(params)
+}
+
+function writeHash() {
+    const params = new URLSearchParams({ blueprint: DATA.blueprints[state.blueprint].blueprint, ...state.picks })
+    history.replaceState(null, "", "#" + params)
+}
+
+function consistent(tree, picks) {
+    return Object.entries(tree.choices).every(([name, option]) => !(name in picks) || picks[name] === option)
+}
+
+// the choices shown for the picks so far, in the order the blueprint meets them, and the tree they settle on
+function resolveChoices(blueprint) {
+    const shown = []
+    for (const name of Object.keys(blueprint.choices)) {
+        const reachable = blueprint.trees.filter((tree) => consistent(tree, state.picks) && name in tree.choices)
+        if (!reachable.length) {
+            continue
+        }
+        const options = [...new Set(reachable.map((tree) => tree.choices[name]))]
+        if (options.length === 1 && !(name in state.picks)) {
+            state.picks[name] = options[0]
+        }
+        shown.push({ name, options: blueprint.choices[name].options.filter((option) => options.includes(option)), default: blueprint.choices[name].default })
+    }
+    for (const name of Object.keys(state.picks)) {
+        if (!shown.some((choice) => choice.name === name)) {
+            delete state.picks[name]
+        }
+    }
+    const tree = blueprint.trees.find((each) => Object.entries(each.choices).every(([name, option]) => state.picks[name] === option))
+    return { shown, tree }
+}
+
+function renderHeader() {
+    $("file").textContent = DATA.file
+    const pick = $("blueprintPick")
+    pick.innerHTML = ""
+    if (DATA.blueprints.length > 1) {
+        const select = document.createElement("select")
+        DATA.blueprints.forEach((each, index) => {
+            const option = new Option(each.blueprint, index, false, index === state.blueprint)
+            select.appendChild(option)
+        })
+        select.onchange = () => {
+            state.blueprint = Number(select.value)
+            state.picks = {}
+            state.expanded.clear()
+            update(true)
+        }
+        pick.appendChild(select)
+    } else {
+        pick.innerHTML = `<b>${esc(DATA.blueprints[0]?.blueprint ?? "")}</b>`
+    }
+}
+
+function update(refit) {
+    const blueprint = DATA.blueprints[state.blueprint]
+    const { shown, tree } = resolveChoices(blueprint)
+    const choices = $("choices")
+    choices.innerHTML = ""
+    for (const choice of shown) {
+        const box = document.createElement("span")
+        box.className = "choice"
+        box.innerHTML = `<b>${esc(choice.name)}</b>`
+        for (const option of choice.options) {
+            const button = document.createElement("button")
+            button.className = state.picks[choice.name] === option ? "on" : ""
+            button.innerHTML = esc(option) + (option === choice.default ? ' <span class="def">default</span>' : "")
+            button.onclick = () => {
+                state.picks[choice.name] = option
+                state.expanded.clear()
+                update(true)
+            }
+            box.appendChild(button)
+        }
+        choices.appendChild(box)
+    }
+    const missing = shown.filter((choice) => !(choice.name in state.picks)).map((choice) => choice.name)
+    $("status").textContent = blueprint.cut ? `Only the first ${blueprint.max_combinations} combinations of choices were worked out; past that, defaults.` : ""
+    writeHash()
+    if (blueprint.error) {
+        showEmpty(`${blueprint.blueprint} could not be read: ${blueprint.error}`)
+        return
+    }
+    if (!tree) {
+        showEmpty(missing.length ? `Pick ${missing.join(", ")} to see its tf tree.` : "No tree for these choices.")
+        return
+    }
+    if (tree.error) {
+        showEmpty(`These choices do not solidify: ${tree.error}`)
+        return
+    }
+    if (!tree.edges.length) {
+        showEmpty("No module in this blueprint declares or publishes tf.")
+        renderPanel(tree)
+        return
+    }
+    $("empty").textContent = ""
+    $("empty").style.display = "none"
+    current = tree
+    draw(tree, refit)
+    renderPanel(tree)
+}
+
+function showEmpty(text) {
+    current = null
+    $("view").innerHTML = ""
+    $("empty").style.display = "flex"
+    $("empty").textContent = text
+    $("publishers").innerHTML = ""
+    $("warnings").innerHTML = ""
+    $("detail").innerHTML = ""
+    $("legend").innerHTML = ""
+}
+
+// ---- colors: one hue per USD file
+function usdColors(edges) {
+    const files = [...new Set(edges.filter((edge) => edge.usd && edge.kind === "usd").map((edge) => edge.usd))].sort()
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light"
+    const colors = {}
+    files.forEach((file, index) => {
+        const hue = (index * 137.5 + 200) % 360
+        colors[file] = `hsl(${hue.toFixed(0)} ${dark ? 65 : 60}% ${dark ? 62 : 42}%)`
+    })
+    return colors
+}
+
+// ---- tree building
+const measureCtx = document.createElement("canvas").getContext("2d")
+function textWidth(text, size = 11) {
+    measureCtx.font = `${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`
+    return measureCtx.measureText(text).width
+}
+
+function relativeLabel(parent, child) {
+    if (!parent) {
+        return child
+    }
+    const parentParts = parent.split("/")
+    const childParts = child.split("/")
+    let shared = 0
+    while (shared < parentParts.length && shared < childParts.length - 1 && parentParts[shared] === childParts[shared]) {
+        shared += 1
+    }
+    const label = childParts.slice(shared).join("/")
+    return label.length > 30 ? "…" + label.slice(-29) : label
+}
+
+function buildTree(tree) {
+    const edges = tree.edges
+    const mounts = new Set(tree.mounts || [])
+    const parentOf = new Map()
+    const extra = []
+    const seen = new Map()
+    for (const edge of edges) {
+        const key = edge.parent + "\u0000" + edge.child
+        if (seen.has(key)) {
+            seen.get(key).also.push(edge)
+            continue
+        }
+        edge.also = []
+        seen.set(key, edge)
+        if (parentOf.has(edge.child)) {
+            extra.push(edge)
+        } else {
+            parentOf.set(edge.child, edge)
+        }
+    }
+    const frames = new Set(edges.flatMap((edge) => [edge.parent, edge.child]))
+    const children = new Map([...frames].map((frame) => [frame, []]))
+    for (const [child, edge] of parentOf) {
+        children.get(edge.parent).push(child)
+    }
+    // frames on a loop have a parent but no root above them: break the loop at its first frame
+    const roots = [...frames].filter((frame) => !parentOf.has(frame))
+    const reached = new Set()
+    const walk = (frame) => {
+        if (reached.has(frame)) {
+            return
+        }
+        reached.add(frame)
+        children.get(frame).forEach(walk)
+    }
+    roots.forEach(walk)
+    for (const frame of frames) {
+        if (!reached.has(frame)) {
+            const edge = parentOf.get(frame)
+            children.set(edge.parent, children.get(edge.parent).filter((child) => child !== frame))
+            parentOf.delete(frame)
+            extra.push(edge)
+            roots.push(frame)
+            walk(frame)
+        }
+    }
+    const top = tree.problems?.top
+    roots.sort((a, b) => (b === top) - (a === top) || a.localeCompare(b))
+
+    function nodeFor(frame, parentFrame) {
+        const node = { id: frame, frame, label: relativeLabel(parentFrame, frame), edge: parentOf.get(frame), children: [] }
+        const kids = children.get(frame).slice().sort()
+        const groups = new Map()
+        const kept = []
+        for (const kid of kids) {
+            const edge = parentOf.get(kid)
+            if (children.get(kid).length) {
+                kept.push(kid)
+                continue
+            }
+            const isMount = mounts.has(kid)
+            const prefix = kid.includes("/") ? kid.slice(0, kid.lastIndexOf("/")) : ""
+            const key = [edge.module, edge.kind, isMount, prefix].join("|")
+            if (!groups.has(key)) {
+                groups.set(key, { isMount, prefix, members: [], edge })
+            }
+            groups.get(key).members.push(kid)
+        }
+        for (const [key, group] of groups) {
+            const id = `group:${frame}:${key}`
+            if (group.members.length < COLLAPSE_AT || state.expandAll || state.expanded.has(id)) {
+                kept.push(...group.members)
+                continue
+            }
+            const what = group.isMount ? "unused mounts" : "leaf frames"
+            const under = group.prefix && group.prefix !== frame ? ` under ${relativeLabel(frame, group.prefix + "/x").replace(/\/x$/, "")}/` : ""
+            node.children.push({ id, group: true, frame: id, members: group.members, label: `${group.members.length} ${what}${under}`, edge: group.edge, children: [] })
+        }
+        for (const kid of kept.sort()) {
+            node.children.push(nodeFor(kid, frame))
+        }
+        return node
+    }
+    return { roots: roots.map((root) => nodeFor(root, null)), extra, parentOf }
+}
+
+// a USD and publisher's pill sits above the first frame of what it publishes
+function pillEntry(edge, parentOf) {
+    if (!edge || edge.kind !== "usd") {
+        return false
+    }
+    const parentEdge = parentOf.get(edge.parent)
+    return !parentEdge || parentEdge.kind !== "usd" || parentEdge.module !== edge.module
+}
+
+function markPills(forest) {
+    const visit = (node, siblings) => {
+        if (!node.group && pillEntry(node.edge, forest.parentOf)) {
+            // siblings from the same USD and publisher share one pill: only a lone entry needs room for it
+            const shared = siblings.filter((other) => other.edge && other.edge.usd === node.edge.usd && other.edge.module === node.edge.module).length
+            node.pillText = shared > 1 ? "" : `${node.edge.usd} · ${node.edge.module}`
+        }
+        node.children.forEach((child) => visit(child, node.children))
+    }
+    forest.roots.forEach((root) => visit(root, []))
+}
+
+function layout(forest) {
+    const gap = 14
+    const sizeOf = (node) => {
+        // room for its own label, the edge label above it, and a USD pill that starts at it
+        node.w = Math.max(textWidth(node.label, 11), node.edge ? textWidth(edgeLabelFor(node.edge), 10) : 0, node.pillText ? textWidth(node.pillText, 10.5) + 14 : 0) + gap
+        node.w = Math.max(node.w, 34)
+        const sum = node.children.reduce((total, child) => total + sizeOf(child), 0)
+        node.span = Math.max(node.w, sum)
+        return node.span
+    }
+    const place = (node, left, depth) => {
+        node.x = left + node.span / 2
+        node.y = depth * LEVEL_HEIGHT
+        const sum = node.children.reduce((total, child) => total + child.span, 0)
+        let x = left + (node.span - sum) / 2
+        for (const child of node.children) {
+            place(child, x, depth + 1)
+            x += child.span
+        }
+    }
+    let left = 0
+    const all = []
+    for (const root of forest.roots) {
+        sizeOf(root)
+        place(root, left, 0)
+        left += root.span + 40
+    }
+    const collect = (node) => {
+        all.push(node)
+        node.children.forEach(collect)
+    }
+    forest.roots.forEach(collect)
+    return all
+}
+
+// ---- drawing
+function curve(x1, y1, x2, y2) {
+    const mid = (y1 + y2) / 2
+    return `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`
+}
+
+function edgeLabelFor(edge) {
+    const who = edge.module
+    if (edge.kind === "mount") {
+        return `mounted on ${edge.mount_prim ?? edge.mount}`
+    }
+    if (edge.kind === "estimate") {
+        return `imaginary tf (an estimate) · ${who}`
+    }
+    if (edge.kind === "static") {
+        return `${edge.declared_by === "adapter" ? "⚠ " : ""}${who}`
+    }
+    return ""
+}
+
+function draw(tree, refit) {
+    const g = $("view")
+    g.innerHTML = ""
+    const colors = usdColors(tree.edges)
+    const forest = buildTree(tree)
+    markPills(forest)
+    const nodes = layout(forest)
+    const byFrame = new Map(nodes.map((node) => [node.frame, node]))
+    const edgeLayer = el("g", {}, g)
+    const labelLayer = el("g", {}, g)
+    const nodeLayer = el("g", {}, g)
+    const R = 5
+    const drawEdge = (edge, from, to, isExtra) => {
+        const group = el("g", { class: "edge", "data-key": edge.parent + "\u0000" + edge.child }, edgeLayer)
+        const d = curve(from.x, from.y + R, to.x, to.y - R - (edge.kind === "estimate" ? 2 : 0))
+        const color = isExtra ? "var(--bad)" : edge.kind === "usd" ? colors[edge.usd] : edge.kind === "mount" ? "var(--mount)" : edge.kind === "estimate" ? "var(--estimate)" : "var(--static)"
+        if (edge.kind === "mount" && !isExtra) {
+            el("path", { d, class: "outer", fill: "none", stroke: color, "stroke-width": 6 }, group)
+            el("path", { d, class: "main", fill: "none", stroke: "var(--bg)", "stroke-width": 2.2 }, group)
+        } else {
+            const attrs = { d, class: "main", fill: "none", stroke: color, "stroke-width": edge.kind === "usd" ? 2.5 : 2 }
+            if (edge.kind === "estimate" || isExtra) {
+                attrs["stroke-dasharray"] = "6 4"
+            }
+            if (edge.kind === "estimate") {
+                attrs["marker-end"] = "url(#arrow)"
+            }
+            if (edge.declared_by === "adapter") {
+                attrs["stroke-dasharray"] = edge.kind === "estimate" ? "6 4" : "2 3"
+            }
+            el("path", attrs, group)
+        }
+        // wide invisible hit area
+        el("path", { d, fill: "none", stroke: "transparent", "stroke-width": 12 }, group)
+        const title = el("title", {}, group)
+        title.textContent = describe(edge)
+        group.addEventListener("click", (event) => {
+            event.stopPropagation()
+            select(edge)
+        })
+        const text = edgeLabelFor(edge)
+        if (text) {
+            const label = el("text", { x: to.x, y: to.y - 24, "text-anchor": "middle", class: "elbl" }, labelLayer)
+            label.textContent = text
+            if (edge.declared_by === "adapter") {
+                label.setAttribute("style", "fill: var(--warn)")
+            }
+        }
+    }
+    for (const node of nodes) {
+        if (!node.edge) {
+            continue
+        }
+        const parent = byFrame.get(node.edge.parent)
+        if (parent) {
+            drawEdge(node.edge, parent, node, false)
+        }
+    }
+    for (const edge of forest.extra) {
+        const from = byFrame.get(edge.parent)
+        const to = byFrame.get(edge.child)
+        if (from && to) {
+            drawEdge(edge, from, to, true)
+        }
+    }
+    // one pill per USD and publisher, at the top of what it publishes
+    const pills = new Map()
+    for (const node of nodes) {
+        const edge = node.edge
+        if (!edge || edge.kind !== "usd") {
+            continue
+        }
+        const key = edge.usd + "|" + edge.module
+        if (!pillEntry(edge, forest.parentOf)) {
+            continue
+        }
+        if (!pills.has(key)) {
+            pills.set(key, { edge, nodes: [] })
+        }
+        pills.get(key).nodes.push(node)
+    }
+    for (const { edge, nodes: entries } of pills.values()) {
+        const parent = byFrame.get(edge.parent)
+        const xs = entries.map((node) => node.x)
+        const x = (Math.min(...xs) + Math.max(...xs)) / 2
+        // a lone entry: just above it; a fan of them: across the fan, nearer the parent
+        const y = entries.length === 1 || !parent ? entries[0].y - 30 : parent.y + (entries[0].y - parent.y) * 0.4
+        const text = `${edge.usd} · ${edge.module}`
+        const width = textWidth(text, 10.5) + 14
+        const pill = el("g", { class: "edge" }, labelLayer)
+        el("rect", { x: x - width / 2, y: y - 8, width, height: 16, rx: 8, fill: colors[edge.usd] }, pill)
+        const label = el("text", { x, y: y + 3.6, "text-anchor": "middle", style: "fill: var(--pill-ink); font-size: 10.5px; font-weight: 600" }, pill)
+        label.textContent = text
+        el("title", {}, pill).textContent = `${edge.usd_path}\npublished by ${edge.module} (${edge.module_class})`
+    }
+    for (const node of nodes) {
+        const group = el("g", { transform: `translate(${node.x},${node.y})`, style: "cursor:pointer" }, nodeLayer)
+        if (node.group) {
+            el("rect", { x: -9, y: -7, width: 18, height: 14, rx: 4, fill: "var(--node)", stroke: "var(--node-ring)", "stroke-width": 1.4, "stroke-dasharray": "3 2" }, group)
+        } else {
+            el("circle", { r: R, fill: "var(--node)", stroke: "var(--node-ring)", "stroke-width": 1.6 }, group)
+        }
+        const label = el("text", { y: node.group ? 20 : 17, "text-anchor": "middle", class: "lbl" }, group)
+        label.textContent = node.label
+        el("title", {}, group).textContent = node.group ? `${node.members.length} frames (click to expand):\n${node.members.slice(0, 40).join("\n")}${node.members.length > 40 ? "\n…" : ""}` : node.frame
+        group.addEventListener("click", (event) => {
+            event.stopPropagation()
+            if (node.group) {
+                state.expanded.add(node.id)
+                update(false)
+            } else if (node.edge) {
+                select(node.edge)
+            }
+        })
+    }
+    state.bounds = {
+        x0: Math.min(...nodes.map((node) => node.x - node.w / 2)) - 30,
+        x1: Math.max(...nodes.map((node) => node.x + node.w / 2)) + 30,
+        y0: -40,
+        y1: Math.max(...nodes.map((node) => node.y)) + 40,
+    }
+    if (refit) {
+        fit()
+    } else {
+        applyView()
+    }
+    if (state.selected) {
+        highlight(state.selected)
+    }
+    renderLegend(tree, colors)
+}
+
+function describe(edge) {
+    const lines = [`${edge.parent} → ${edge.child}`, `published by ${edge.module} (${edge.module_class})`]
+    if (edge.kind === "usd") {
+        lines.push(`from its USD ${edge.usd}${edge.moving ? " (a moving joint, posed from joint states)" : " (static)"}`)
+    } else if (edge.kind === "mount") {
+        lines.push(`its USD ${edge.usd} mounted on ${edge.mount_prim ?? edge.mount}${edge.mount_usd ? ` of ${edge.mount_usd} (${edge.mount_module})` : ""}`)
+    } else if (edge.kind === "estimate") {
+        lines.push("an estimate (imaginary tf)")
+    } else {
+        lines.push("a static offset from its config")
+    }
+    if (edge.declared_by === "adapter") {
+        lines.push("⚠ not declared: read from its config fields by dtk's adapter table")
+    }
+    for (const other of edge.also || []) {
+        lines.push(`⚠ also declared by ${other.module} (${other.module_class})`)
+    }
+    return lines.join("\n")
+}
+
+function select(edge) {
+    state.selected = edge.parent + "\u0000" + edge.child
+    $("detail").innerHTML = esc(describe(edge)).replaceAll("\n", "<br>")
+    highlight(state.selected)
+}
+
+function highlight(key) {
+    for (const node of document.querySelectorAll(".edge.sel, .erow.sel")) {
+        node.classList.remove("sel")
+    }
+    for (const node of document.querySelectorAll(".edge[data-key], .erow[data-key]")) {
+        if (node.dataset.key === key) {
+            node.classList.add("sel")
+        }
+    }
+}
+
+function renderPanel(tree) {
+    const warnings = []
+    const problems = tree.problems || {}
+    for (const item of tree.undeclared || []) {
+        warnings.push(`<div class="bad">Undeclared tf publisher: <b>${esc(item.module)}</b> (${esc(item.class)}) has ${item.streams.map((stream) => `${esc(stream.name)} (${stream.direction === "inout" ? "IO" : "Out"})`).join(", ")} but declares no tf_edges and dtk has no adapter for it.</div>`)
+    }
+    const adapted = (tree.modules || []).filter((module) => module.declares === "adapter")
+    for (const module of adapted) {
+        warnings.push(`<div class="warn">${esc(module.name)} (${esc(module.class)}) publishes tf without declaring tf_edges; its ${module.edges} edge${module.edges === 1 ? "" : "s"} come from dtk's adapter for its config fields.</div>`)
+    }
+    for (const item of tree.errors || []) {
+        warnings.push(`<div class="bad">${esc(item.module)} (${esc(item.class)}): ${esc(item.error)}</div>`)
+    }
+    for (const item of problems.two_parents || []) {
+        warnings.push(`<div class="bad">${esc(item.frame)} has two parents: ${Object.entries(item.parents).map(([parent, names]) => `${esc(parent)} (${esc(names.join(", "))})`).join(", ")}</div>`)
+    }
+    for (const item of problems.shared_edges || []) {
+        warnings.push(`<div class="warn">${esc(item.parent)} → ${esc(item.child)} is declared by several modules: ${esc(item.modules.join(", "))}</div>`)
+    }
+    for (const item of problems.extra_roots || []) {
+        warnings.push(`<div class="warn">A second root: ${esc(item.frame)} (${item.frames} frames) is not under ${esc(problems.top)}.</div>`)
+    }
+    if ((problems.cycle_frames || []).length) {
+        warnings.push(`<div class="bad">Frames on a loop: ${esc(problems.cycle_frames.join(", "))}</div>`)
+    }
+    $("warnings").innerHTML = warnings.join("") || '<div class="ok">None.</div>'
+    const byModule = new Map()
+    for (const edge of tree.edges) {
+        if (!byModule.has(edge.module)) {
+            byModule.set(edge.module, [])
+        }
+        byModule.get(edge.module).push(edge)
+    }
+    const html = []
+    for (const module of tree.modules || []) {
+        const edges = byModule.get(module.name) || []
+        const declares = module.declares ?? "nothing"
+        const badge = { usd: "USD", tf_edges: "tf_edges", adapter: "adapter (undeclared)", nothing: "undeclared" }[declares] ?? declares
+        html.push(`<details class="pub" ${edges.length && edges.length <= 30 ? "open" : ""}><summary><b>${esc(module.name)}</b> <span class="k">${esc(module.class)}</span><span class="badge ${declares}">${esc(badge)}</span> <span class="k">${edges.length}</span></summary>`)
+        for (const edge of edges) {
+            const kind = edge.kind === "usd" ? `${edge.usd}${edge.moving ? " joint" : ""}` : edge.kind === "mount" ? `mount on ${edge.mount_prim ?? edge.mount}` : edge.kind
+            html.push(`<div class="erow" data-key="${esc(edge.parent + "\u0000" + edge.child)}">${esc(edge.parent)} → ${esc(edge.child)} <span class="k">${esc(kind)}</span></div>`)
+        }
+        html.push("</details>")
+    }
+    $("publishers").innerHTML = html.join("")
+    for (const row of document.querySelectorAll(".erow")) {
+        row.onclick = () => {
+            const [parent, child] = row.dataset.key.split("\u0000")
+            const edge = tree.edges.find((each) => each.parent === parent && each.child === child)
+            if (edge) {
+                select(edge)
+            }
+        }
+    }
+}
+
+function renderLegend(tree, colors) {
+    const items = []
+    for (const [file, color] of Object.entries(colors)) {
+        items.push(`<span class="item"><span class="pill" style="background:${color}">${esc(file)}</span></span>`)
+    }
+    const line = (attrs) => `<svg width="38" height="12"><path d="M2,6 L36,6" fill="none" ${attrs}/></svg>`
+    items.push(`<span class="item">${line('stroke="var(--mount)" stroke-width="6"')}<span style="margin-left:-44px">${line('stroke="var(--bg)" stroke-width="2.2"')}</span> mounted on a prim</span>`)
+    items.push(`<span class="item"><svg width="38" height="12"><path d="M2,6 L30,6" fill="none" stroke="var(--estimate)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow)"/></svg> imaginary tf (an estimate)</span>`)
+    items.push(`<span class="item">${line('stroke="var(--static)" stroke-width="2"')} static offset from config</span>`)
+    items.push(`<span class="item">${line('stroke="var(--static)" stroke-width="2" stroke-dasharray="2 3"')} <span style="color:var(--warn)">⚠ not declared (adapter)</span></span>`)
+    items.push(`<span class="item">${line('stroke="var(--bad)" stroke-width="2" stroke-dasharray="6 4"')} second parent</span>`)
+    items.push(`<span class="item"><svg width="20" height="14"><rect x="1" y="1" width="18" height="12" rx="4" fill="var(--node)" stroke="var(--node-ring)" stroke-dasharray="3 2"/></svg> collapsed leaves (click)</span>`)
+    $("legend").innerHTML = items.join("")
+}
+
+// ---- pan and zoom
+function applyView() {
+    $("view").setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`)
+}
+
+function fit() {
+    const box = $("svg").getBoundingClientRect()
+    const b = state.bounds
+    if (!b || !box.width) {
+        return
+    }
+    const k = Math.min(box.width / (b.x1 - b.x0), box.height / (b.y1 - b.y0), 1.6)
+    view.k = k
+    view.x = (box.width - (b.x1 - b.x0) * k) / 2 - b.x0 * k
+    view.y = Math.max(10, (box.height - (b.y1 - b.y0) * k) / 2) - b.y0 * k
+    applyView()
+}
+
+const svg = $("svg")
+svg.addEventListener("wheel", (event) => {
+    event.preventDefault()
+    const box = svg.getBoundingClientRect()
+    const mx = event.clientX - box.left
+    const my = event.clientY - box.top
+    const factor = Math.exp(-event.deltaY * 0.0015)
+    view.x = mx - (mx - view.x) * factor
+    view.y = my - (my - view.y) * factor
+    view.k *= factor
+    applyView()
+}, { passive: false })
+let drag = null
+svg.addEventListener("pointerdown", (event) => {
+    drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y }
+    svg.classList.add("dragging")
+})
+addEventListener("pointermove", (event) => {
+    if (!drag) {
+        return
+    }
+    view.x = drag.vx + event.clientX - drag.x
+    view.y = drag.vy + event.clientY - drag.y
+    applyView()
+})
+addEventListener("pointerup", () => {
+    drag = null
+    svg.classList.remove("dragging")
+})
+$("fit").onclick = fit
+$("expandAll").onclick = () => {
+    state.expandAll = !state.expandAll
+    $("expandAll").textContent = state.expandAll ? "Collapse groups" : "Expand groups"
+    update(true)
+}
+addEventListener("resize", () => current && fit())
+
+// the public blueprint first, underscore ones are parts of it
+state.blueprint = Math.max(0, DATA.blueprints.findIndex((each) => !each.blueprint.startsWith("_")))
+readHash()
+renderHeader()
+update(true)
+</script>
+</body>
+</html>

@@ -14,6 +14,7 @@ import log from "./log.js"
 import net from "./net.js"
 import genBlue from "./gen_blue.js"
 import graph from "./graph.js"
+import tfTree from "./tf_tree.js"
 import prCheck from "./pr_check.js"
 import python from "./python.js"
 import run from "./run.js"
@@ -38,6 +39,7 @@ export const commands = [
     prCheck,
     genBlue,
     graph,
+    tfTree,
     fk,
     log,
     net,

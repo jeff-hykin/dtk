@@ -276,6 +276,20 @@ blueprint sets on it, and a link to its source.
 The page template is `graph/index.html`, built from `graph/src/` against a dimos-react checkout:
 `deno run -A graph/build.js ~/repos/dimos-react`.
 
+### A blueprint's tf tree
+
+```sh
+dtk tf_tree path/to/blueprints.py          # one page, every blueprint in the file, opened
+dtk tf_tree path/to/blueprints.py:_name    # one of them; -o, --no-open, --json
+```
+
+Built from what modules declare, nothing runs: TfModules' `tf_edges`, HardwareModules' USD edges and
+mounts (dimos's own `edge_ids_of`), every combination of the blueprint's choices worked out ahead
+(pick them on the page). Modules that publish tf from plain config fields (Airy, YesenseImu,
+RockchipH264Cameras, DimSlam, PremapModule, GO2Connection) are read by a small adapter table in
+`tools/tf_tree.py` and flagged as undeclared; any other module with a `tf` output is listed as an
+undeclared tf publisher. Also flagged: frames with two parents, an edge two modules declare, a second root.
+
 ### Checking a PR
 
 ```sh

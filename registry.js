@@ -323,6 +323,13 @@ export const tools = [
         needsDimosModule: "dimos/robot/get_all_blueprints.py",
     },
     {
+        name: "blueprint_tf",
+        kind: "python",
+        description: "Print the tf tree a blueprint file's modules declare, for every combination of its choices, as json",
+        entry: "tools/tf_tree.py",
+        needsDimosModule: "dimos/core/coordination/blueprints.py",
+    },
+    {
         name: "log_path",
         kind: "python",
         description: "Print where dimos is writing its jsonl log",
