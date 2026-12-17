@@ -11,6 +11,9 @@ export const corePatterns = [
     /^dimos\/memory2?\//,
     /^dimos\/stream\//,
     /^dimos\/spec\//,
+    /^dimos\/hosted\//,
+    /^dimos\/cli\//,
+    /^dimos\/(constants|__init__|conftest)\.py$/,
     /^native\/rust\/dimos-module\//,
     /^native\/cpp\/include\/dimos\//,
 ]
