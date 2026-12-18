@@ -933,13 +933,15 @@ async function renderSlice(slice, { odom, voxel, squaredBy, isMap, options }) {
     // The plan is drawn on the voxel grid itself, a whole number of pixels per
     // voxel, since any other pitch beats against the grid as moire. A forced
     // --width gives that up and draws each voxel as a square of its own size.
-    let width = options.width ?? 1600
+    // A plan more than 4096 voxels across is drawn 4096 pixels wide off the grid, rather than cut off.
+    const across = Math.max(maxX - minX, maxY - minY) / voxel
+    let width = options.width ?? (across > 4096 ? Math.round(4096 * (maxX - minX) / voxel / across) : 1600)
     let cell = 1
-    const onVoxelGrid = options.width === undefined
+    const onVoxelGrid = options.width === undefined && across <= 4096
     if (onVoxelGrid) {
         minX = Math.floor(minX / voxel) * voxel
         minY = Math.floor(minY / voxel) * voxel
-        const count = Math.min(4096, Math.round((maxX - minX) / voxel))
+        const count = Math.round((maxX - minX) / voxel)
         const longest = Math.max(count, Math.round((maxY - minY) / voxel))
         cell = Math.max(1, Math.round(2000 / longest))
         width = count * cell
