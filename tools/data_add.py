@@ -438,7 +438,12 @@ def main() -> None:
         begin = min(firsts) + (arguments.seek or 0.0)
         end = begin + arguments.duration if arguments.duration else float("inf")
         readers = {name: iter(store.stream(name).order_by("ts")) for name in sources}
-        timeline = heapq.merge(*[((o.ts, name, o) for o in rows) for name, rows in readers.items()], key=lambda item: item[0])
+        # each stream's rows tagged with its own name (a generator here would see only the last name)
+        def tagged(name, rows):
+            for observation in rows:
+                yield observation.ts, name, observation
+
+        timeline = heapq.merge(*[tagged(name, rows) for name, rows in readers.items()], key=lambda item: item[0])
         sent = {name: 0 for name in sources}
         for name in sources:
             print(f"  replaying {name} at {arguments.speed}x")
