@@ -1211,7 +1211,14 @@ await new Command()
         }
 
         const readOdometry = async (stream) =>
-            (await source.read(stream, "Odometry")).map((row) => ({ ts: row.ts, ...odometryPose(row.message) }))
+            (await source.read(stream, "Odometry")).map((row) => ({
+                ts: row.ts,
+                frame: row.message.header.frame_id,
+                child: row.message.child_frame_id,
+                ...odometryPose(row.message),
+            }))
+        // Set when the clouds' frame is the odometry's body and tf never places it (a Point-LIO run written as odometry only): each scan is placed by the odometry at its time.
+        let odomEdges = null
 
         // A finished map (a stream named *map) already sits in the world frame and
         // its last message is the whole map, so only that is read.
@@ -1267,6 +1274,11 @@ await new Command()
             }
             if (odomStream !== undefined) {
                 odom = await readOdometry(odomStream)
+                if (odom.length > 0 && world === odom[0].child) {
+                    odomEdges = odom.map((pose) => ({ ts: pose.ts, parent: pose.frame, transform: { t: [pose.x, pose.y, pose.z], q: pose.q } }))
+                    world = odom[0].frame
+                    console.error(`heatmap: ${options.cloud} is in ${odom[0].child}, which only ${odomStream} places, so scans are placed by it in ${world}`)
+                }
             } else {
                 const found = trajectory(timeline, world, options.body)
                 odom = found.poses
@@ -1412,9 +1424,11 @@ await new Command()
             let placement = alignment
             if (!isMap) {
                 // At the scan's own instant, not its arrival at the recorder.
-                const chain = chainToRoot(timeline, row.message.header.frame_id, headerSeconds(row.message.header) || row.ts)
-                rootCounts[chain.root] = (rootCounts[chain.root] ?? 0) + 1
-                placement = compose(alignment, chain.transform)
+                const ts = headerSeconds(row.message.header) || row.ts
+                const chain = chainToRoot(timeline, row.message.header.frame_id, ts)
+                const edge = odomEdges && chain.root === odom[0].child ? edgeAt(odomEdges, ts) : null
+                rootCounts[edge ? edge.parent : chain.root] = (rootCounts[edge ? edge.parent : chain.root] ?? 0) + 1
+                placement = compose(alignment, edge ? compose(edge.transform, chain.transform) : chain.transform)
             }
             const cloud = cloudXyz(row.message)
             // A map point is a whole voxel. Turned and re-binned at the same size,
