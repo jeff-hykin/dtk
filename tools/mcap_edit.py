@@ -15,8 +15,8 @@ over it; an indexed reader never looks there at all. `--reclaim` then punches a
 hole through it so the filesystem gives the blocks back -- without that the file
 keeps its original size and the space is simply dead.
 
-Renaming touches only the chunk holding the channel record, so it is the same
-cost on a 60 GB file as on a small one. Deleting has to rewrite every chunk the
+Renaming touches only the chunks holding a channel record for the topic, though
+finding them reads every chunk the topic has messages in. Deleting has to rewrite every chunk the
 topic appears in, and those chunks come back smaller by whatever the topic was
 costing.
 
@@ -745,38 +745,35 @@ def pose_argument(text, what):
 
 def plan_edit(mcap, renames, deletes):
     by_topic = {channel.topic: channel for channel in mcap.channels.values()}
+    # OLD gone but NEW present: an earlier run renamed the summary but left a chunk behind
+    finishing = {old for old, new in renames.items() if old not in by_topic and new in by_topic}
     for old in renames:
-        if old not in by_topic:
+        if old not in by_topic and old not in finishing:
             raise SystemExit(f"no topic named {old!r} in this file")
-    for new in renames.values():
-        if new in by_topic and by_topic[new].topic not in renames:
+    for old, new in renames.items():
+        if new in by_topic and by_topic[new].topic not in renames and old not in finishing:
             raise SystemExit(f"{new!r} is already a topic in this file")
     for topic in deletes:
         if topic not in by_topic:
             raise SystemExit(f"no topic named {topic!r} in this file")
     deleted_ids = {by_topic[topic].id for topic in deletes}
-    renamed_ids = {by_topic[topic].id for topic in renames}
+    renamed_ids = {by_topic[renames[topic] if topic in finishing else topic].id for topic in renames}
 
     # Deleting has to touch every chunk the topic has messages in; the chunk index
     # says which those are without reading a byte of payload.
     touched = {position for position, index in enumerate(mcap.chunk_indexes)
                if {channel_id for channel_id, _ in index["message_index_offsets"]} & deleted_ids}
 
-    # Renaming only has to touch the chunk holding the channel record. A channel is
-    # declared immediately before its first message and not repeated, so the chunk
-    # to look in is the first one the index credits with a message on that channel --
-    # which is why a rename costs the same on a 60 GB file as on a small one.
+    # every chunk with the channel is looked in: lite_record's appends declare it again
     looking_for = set(renamed_ids)
     for position, index in enumerate(mcap.chunk_indexes):
-        if not looking_for:
-            break
         present = {channel_id for channel_id, _ in index["message_index_offsets"]}
-        if not present & looking_for:
+        if not present & renamed_ids:
             continue
         _, _, _, blob = mcap.read_chunk(index)
         declared = {Channel.parse(body).id for opcode, body in walk_chunk(blob)
                     if opcode == OP_CHANNEL}
-        if declared & looking_for:
+        if declared & renamed_ids:
             touched.add(position)
             looking_for -= declared
     # Some writers (lite_record, and files cut from them) declare channels at the top
