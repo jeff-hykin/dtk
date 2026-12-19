@@ -1,7 +1,5 @@
 #!/usr/bin/env -S deno run --allow-all
 
-import { Command } from "jsr:@cliffy/command@1.0.0-rc.7"
-import { commands } from "./commands/mod.js"
 import { DtkError } from "./errors.js"
 import { tools, toolsByName } from "./registry.js"
 import { runTool } from "./tool_store.js"
@@ -22,6 +20,10 @@ if (toolsByName[first]) {
         Deno.exit(2)
     }
 }
+
+// Imported only now, so running a sub-tool doesn't pay for loading every command.
+const { Command } = await import("jsr:@cliffy/command@1.0.0-rc.7")
+const { commands } = await import("./commands/mod.js")
 
 // A name that is neither a command nor a tool would otherwise fall through to
 // cliffy and print the whole help, which does not say what went wrong.

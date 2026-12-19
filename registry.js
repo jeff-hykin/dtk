@@ -148,7 +148,7 @@ export const tools = [
     {
         name: "markup_image",
         kind: "deno",
-        description: "Draw boxes, labels, points, circles, arrows or an SVG over an image (SVG units = image pixels); concat or grid images",
+        description: "Draw boxes, labels, points, circles, arrows or an SVG over an image (SVG units = image pixels); concat or grid images; batch many in one process",
         entry: "tools/markup_image.js",
         permissions: ["--allow-read", "--allow-write", "--allow-net", "--allow-env", "--allow-ffi", "--unstable-ffi"],
     },

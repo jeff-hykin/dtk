@@ -1,7 +1,8 @@
 // deno test -A tools/markup_image_test.js
 import { assert, assertEquals } from "jsr:@std/assert@1"
-import { createCanvas } from "jsr:@gfx/canvas@0.5.8"
-import { concat, grid, markup, parseItemSpec } from "./markup_image.js"
+import { concat, grid, markup, parseItemSpec, skia } from "./markup_image.js"
+
+const { createCanvas } = await skia()
 
 function blank(width, height, color = "#808080") {
     const canvas = createCanvas(width, height)

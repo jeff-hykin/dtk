@@ -2,7 +2,6 @@
 
 // markup_image — draw over an image in its own pixels (overlay SVG viewBox = 0 0 W H via resvg, Skia canvas composites), concat or grid images.
 
-import { createCanvas, Fonts, Image, ImageData } from "jsr:@gfx/canvas@0.5.8"
 import { initWasm, Resvg } from "https://esm.sh/@resvg/resvg-wasm@2.6.2"
 import { Command } from "https://esm.sh/jsr/@cliffy/command@1.2.1"
 
@@ -14,6 +13,12 @@ const FONTS = {
     "Inter-Bold.otf": "https://cdn.jsdelivr.net/gh/rsms/inter@v3.19/docs/font-files/Inter-Bold.otf",
     "JetBrainsMono-Medium.ttf": "https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@v2.304/fonts/ttf/JetBrainsMono-Medium.ttf",
     "JetBrainsMono-Bold.ttf": "https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@v2.304/fonts/ttf/JetBrainsMono-Bold.ttf",
+}
+
+// @gfx/canvas has no linux-aarch64 build, so there we use ours (tools/build_skia_canvas_linux_aarch64.sh) via DENO_SKIA_PATH
+const LINUX_ARM_SKIA = {
+    url: "https://github.com/jeff-hykin/dtk/releases/download/skia-canvas-0.5.8/libnative_canvas-0.5.8-aarch64-linux.so.gz",
+    sha256: "1f67975610f09ba68c1dca8af39a5502d9f385d1c4cbd0b3cceeef1d6fe5abea",
 }
 
 // --- cache -------------------------------------------------------------------
@@ -35,13 +40,54 @@ async function cached(url, path) {
     return bytes
 }
 
+const hex = (bytes) => [...new Uint8Array(bytes)].map((each) => each.toString(16).padStart(2, "0")).join("")
+
+/** Downloads, checks and caches our linux-aarch64 Skia library; returns its path. */
+async function linuxArmSkiaPath() {
+    const path = `${cacheRoot}/markup_image/libnative_canvas-${LINUX_ARM_SKIA.sha256.slice(0, 12)}.so`
+    try {
+        Deno.statSync(path)
+        return path
+    } catch {
+        // not fetched yet
+    }
+    const response = await fetch(LINUX_ARM_SKIA.url)
+    if (!response.ok) {
+        throw new Error(`markup_image: couldn't download ${LINUX_ARM_SKIA.url} (${response.status})`)
+    }
+    const bytes = new Uint8Array(await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    const digest = hex(await crypto.subtle.digest("SHA-256", bytes))
+    if (digest !== LINUX_ARM_SKIA.sha256) {
+        throw new Error(`markup_image: ${LINUX_ARM_SKIA.url} has sha256 ${digest}, expected ${LINUX_ARM_SKIA.sha256}`)
+    }
+    Deno.mkdirSync(path.replace(/\/[^/]*$/, ""), { recursive: true })
+    Deno.writeFileSync(`${path}.part`, bytes, { mode: 0o755 })
+    Deno.renameSync(`${path}.part`, path)
+    return path
+}
+
+let skiaModule = null
+let createCanvas, Image, ImageData
+/** The @gfx/canvas module, imported on first use (after DENO_SKIA_PATH is set where we supply the library). */
+export async function skia() {
+    if (!skiaModule) {
+        if (Deno.build.os === "linux" && Deno.build.arch === "aarch64" && !Deno.env.get("DENO_SKIA_PATH")) {
+            Deno.env.set("DENO_SKIA_PATH", await linuxArmSkiaPath())
+        }
+        skiaModule = await import("jsr:@gfx/canvas@0.5.8")
+        ;({ createCanvas, Image, ImageData } = skiaModule)
+    }
+    return skiaModule
+}
+
 let engine = null
 /** resvg initialised and the fonts loaded (once per process). */
 async function getEngine() {
     if (engine) {
         return engine
     }
-    const [wasm, ...fonts] = await Promise.all([
+    const [{ createCanvas, Fonts }, wasm, ...fonts] = await Promise.all([
+        skia(),
         cached(RESVG_WASM, `${cacheRoot}/markup_image/resvg-2.6.2.wasm`),
         ...Object.entries(FONTS).map(([name, url]) => cached(url, `${cacheRoot}/fonts/${name}`)),
     ])
@@ -309,9 +355,9 @@ export function overlaySvg(width, height, items, style, { ruler = 0 } = {}) {
 
 // --- rendering -----------------------------------------------------------------
 
-/** Draws the overlay svg onto ctx (resvg gives premultiplied RGBA; canvas ImageData wants it straight). */
+/** Draws the overlay svg onto ctx, rasterising only the part with something in it (resvg gives premultiplied RGBA; canvas ImageData wants it straight). */
 function drawSvg(ctx, svg, width, height) {
-    const rendered = new Resvg(svg, {
+    const resvg = new Resvg(svg, {
         fitTo: { mode: "original" },
         font: {
             fontBuffers: engine.fonts,
@@ -321,22 +367,42 @@ function drawSvg(ctx, svg, width, height) {
             serifFamily: "Inter",
             monospaceFamily: "JetBrains Mono",
         },
-    }).render()
+    })
+    const box = resvg.innerBBox()
+    if (!box) {
+        return
+    }
+    // whole pixels, a pixel of slack for antialiasing, clipped to the image; filters and images get it all
+    const whole = /<filter|<image/i.test(svg)
+    const left = whole ? 0 : Math.max(0, Math.floor(box.x) - 1)
+    const top = whole ? 0 : Math.max(0, Math.floor(box.y) - 1)
+    const right = whole ? width : Math.min(width, Math.ceil(box.x + box.width) + 1)
+    const bottom = whole ? height : Math.min(height, Math.ceil(box.y + box.height) + 1)
+    if (right <= left || bottom <= top) {
+        return
+    }
+    box.x = left
+    box.y = top
+    box.width = right - left
+    box.height = bottom - top
+    resvg.cropByBBox(box)
+    const rendered = resvg.render()
     const pixels = rendered.pixels
-    for (let i = 0; i < pixels.length; i += 4) {
-        const alpha = pixels[i + 3]
+    for (let i = 3; i < pixels.length; i += 4) {
+        const alpha = pixels[i]
         if (alpha !== 0 && alpha !== 255) {
-            pixels[i] = Math.min(255, Math.round(pixels[i] * 255 / alpha))
-            pixels[i + 1] = Math.min(255, Math.round(pixels[i + 1] * 255 / alpha))
-            pixels[i + 2] = Math.min(255, Math.round(pixels[i + 2] * 255 / alpha))
+            pixels[i - 3] = Math.min(255, Math.round(pixels[i - 3] * 255 / alpha))
+            pixels[i - 2] = Math.min(255, Math.round(pixels[i - 2] * 255 / alpha))
+            pixels[i - 1] = Math.min(255, Math.round(pixels[i - 1] * 255 / alpha))
         }
     }
     const layer = createCanvas(rendered.width, rendered.height)
     layer.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.length), rendered.width, rendered.height), 0, 0)
-    ctx.drawImage(layer, 0, 0, width, height)
+    ctx.drawImage(layer, left, top)
 }
 
 export async function loadImage(path) {
+    await skia()
     try {
         return await Image.load(path)
     } catch (error) {
@@ -627,7 +693,7 @@ const layoutOptions = (command) => styleOptions(command)
 
 const captionsOf = (options) => options.caption?.length ? options.caption : options.captions ? options.captions.split(",") : []
 
-const concatCommand = layoutOptions(new Command())
+const concatCommand = () => layoutOptions(new Command())
     .description("Put images side by side (-d h, common height) or stacked (-d v, common width)")
     .arguments("<images...:string>")
     .option("-d, --dir <dir:string>", "h or v", { default: "h" })
@@ -640,7 +706,7 @@ const concatCommand = layoutOptions(new Command())
         report(output, await save(canvas, output, options), "\n" + panelReport(paths, panels, options.scale))
     })
 
-const gridCommand = layoutOptions(new Command())
+const gridCommand = () => layoutOptions(new Command())
     .description("Put images in a grid (row by row), each fit into a cell and centred")
     .arguments("<images...:string>")
     .option("--cols <n:number>", "Columns (default: ceil(sqrt(count)))")
@@ -654,7 +720,8 @@ const gridCommand = layoutOptions(new Command())
         report(output, await save(canvas, output, options), "\n" + panelReport(paths, panels, options.scale))
     })
 
-const mainCommand = styleOptions(new Command())
+/** A fresh command tree (cliffy keeps parsed state on it, so batch builds one per job). */
+const mainCommand = () => styleOptions(new Command())
     .name("markup_image")
     .description(
         "Draw on an image. The SVG overlay's viewBox is the image's pixel size, so SVG coordinates are image pixels:\n" +
@@ -694,12 +761,43 @@ const mainCommand = styleOptions(new Command())
         const output = options.output ?? defaultOutput(imagePath, "marked")
         report(output, await save(canvas, output, options))
     })
-    .command("concat", concatCommand)
-    .command("grid", gridCommand)
+    .command("concat", concatCommand())
+    .command("grid", gridCommand())
+    .command("batch", batchCommand())
+
+function batchCommand() {
+    return new Command()
+        .description(
+            "Run many jobs in one process, so each costs only its own work (no startup): one job per line of <jobs>,\n" +
+                "a JSON array of the arguments you would give markup_image (\"concat\"/\"grid\" first for those). - reads stdin.",
+        )
+        .arguments("<jobs:string>")
+        .example("two frames", `printf '%s\\n' '["a.jpg","--box","10,10,50,50","-o","a_out.png"]' '["concat","a_out.png","b.jpg","-o","ab.png"]' | dtk markup_image batch -`)
+        .action(async (_options, jobsPath) => {
+            const text = jobsPath === "-" ? await new Response(Deno.stdin.readable).text() : Deno.readTextFileSync(jobsPath)
+            const lines = text.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
+            let failed = 0
+            for (const [index, line] of lines.entries()) {
+                try {
+                    const args = JSON.parse(line)
+                    if (!Array.isArray(args) || args[0] === "batch") {
+                        throw new Error("a job is a JSON array of markup_image arguments")
+                    }
+                    await mainCommand().noExit().parse(args.map(String))
+                } catch (error) {
+                    failed += 1
+                    console.error(`job ${index + 1}: ${error.message}`)
+                }
+            }
+            if (failed) {
+                throw new Error(`markup_image: ${failed} of ${lines.length} jobs failed`)
+            }
+        })
+}
 
 if (import.meta.main) {
     try {
-        await mainCommand.parse(Deno.args)
+        await mainCommand().parse(Deno.args)
     } catch (error) {
         console.error(error.message)
         Deno.exit(1)
