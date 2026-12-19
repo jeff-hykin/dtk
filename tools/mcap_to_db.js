@@ -34,8 +34,8 @@
 // --trim-to-odom: drop point clouds stamped before the first odometry message, so
 //   every scan can be placed.
 //
-// Without --map every PointCloud2, Odometry, TFMessage, CompressedImage, Image, Imu
-// and CameraInfo channel is copied (raw Image blobs are LZ4-framed, codec lz4+lcm),
+// Without --map every PointCloud2, Odometry, PoseStamped, TFMessage, CompressedImage,
+// Image, Imu, JointState and CameraInfo channel is copied (raw Image blobs are LZ4-framed, codec lz4+lcm),
 // named by its topic with the leading slash dropped and the rest joined by underscores
 // (/livox/lidar -> livox_lidar). Two topics can flatten onto one name, and then each
 // of them is written with __ for its slashes instead, so they stay apart. Row ts is
@@ -49,7 +49,7 @@ import lz4 from "https://esm.sh/lz4js@0.2.0"
 import { PointCloud2, PointField, CompressedImage, Image, CameraInfo, Imu, JointState } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/sensor_msgs"
 import { Odometry } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/nav_msgs"
 import { TFMessage } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/tf2_msgs"
-import { TransformStamped } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/geometry_msgs"
+import { PoseStamped, TransformStamped } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/geometry_msgs"
 import { EncodeChoices, RecodePool, codecOf, decide, frameSize, needsWorker } from "./image_recode/recode.js"
 import { compressFrame } from "./image_recode/lz4_frame.js"
 
@@ -175,6 +175,13 @@ const fillXyz = (target, source) => {
         target.w = source.w
     }
 }
+const readPose = (target, reader) => {
+    const position = reader.vector3()
+    const orientation = reader.quaternion()
+    fillXyz(target.position, position)
+    fillXyz(target.orientation, orientation)
+    return [position.x, position.y, position.z, orientation.x, orientation.y, orientation.z, orientation.w]
+}
 
 // Each converter returns { lcmBytes, stampSeconds, pose } from a CDR payload.
 const CONVERTERS = {
@@ -211,15 +218,19 @@ const CONVERTERS = {
         const message = new Odometry()
         fillHeader(message.header, header, seq)
         message.child_frame_id = reader.string()
-        const position = reader.vector3()
-        const orientation = reader.quaternion()
-        fillXyz(message.pose.pose.position, position)
-        fillXyz(message.pose.pose.orientation, orientation)
+        const pose = readPose(message.pose.pose, reader)
         message.pose.covariance = reader.float64s(36)
         fillXyz(message.twist.twist.linear, reader.vector3())
         fillXyz(message.twist.twist.angular, reader.vector3())
         message.twist.covariance = reader.float64s(36)
-        const pose = [position.x, position.y, position.z, orientation.x, orientation.y, orientation.z, orientation.w]
+        return { lcmBytes: message.encode(), stampSeconds: header.stamp.sec + header.stamp.nsec / 1e9, pose }
+    },
+    "geometry_msgs/msg/PoseStamped": (bytes, seq) => {
+        const reader = new CdrReader(bytes)
+        const header = reader.header()
+        const message = new PoseStamped()
+        fillHeader(message.header, header, seq)
+        const pose = readPose(message.pose, reader)
         return { lcmBytes: message.encode(), stampSeconds: header.stamp.sec + header.stamp.nsec / 1e9, pose }
     },
     // Image topics hand back the frame itself; what it becomes is decided per stream
@@ -323,6 +334,7 @@ const PAYLOAD_MODULES = {
     "sensor_msgs/msg/JointState": "dimos.msgs.sensor_msgs.JointState.JointState",
     "sensor_msgs/msg/PointCloud2": "dimos.msgs.sensor_msgs.PointCloud2.PointCloud2",
     "nav_msgs/msg/Odometry": "dimos.msgs.nav_msgs.Odometry.Odometry",
+    "geometry_msgs/msg/PoseStamped": "dimos.msgs.geometry_msgs.PoseStamped.PoseStamped",
     "tf2_msgs/msg/TFMessage": "dimos.msgs.tf2_msgs.TFMessage.TFMessage",
 }
 
@@ -497,7 +509,17 @@ for (const item of auto) {
     console.warn(`warning: ${item.channel.topic} collides with another topic on "${flat}", writing it as "${candidate}"`)
 }
 
-const plan = new Map() // channel id -> { name, convert, statements, seq }
+// PoseStamped is also used for navigation goals and tag sightings; only genuine
+// odometry channels may anchor --trim-to-odom.
+const ODOM_POSE_STREAMS = new Set(["odom", "go2_odom", "odometry"])
+const isOdomItem = (item) =>
+    !item.lcm && (
+        item.schema.name === "nav_msgs/msg/Odometry" ||
+        (item.schema.name === "geometry_msgs/msg/PoseStamped" &&
+            (ODOM_POSE_STREAMS.has(item.name) || ODOM_POSE_STREAMS.has(flatName(item.channel.topic))))
+    )
+
+const plan = new Map() // channel id -> { name, convert, odom, statements, seq }
 for (const item of eligible) {
     let payloadModule = item.payloadModule ?? PAYLOAD_MODULES[item.schema.name]
     let codec = item.lcm ? "lcm" : CODECS[item.schema.name] ?? "lcm"
@@ -509,7 +531,7 @@ for (const item of eligible) {
         payloadModule = PAYLOAD_MODULES[item.output === "compressed" ? "sensor_msgs/msg/CompressedImage" : "sensor_msgs/msg/Image"]
         codec = { compressed: "lcm", jpeg: "jpeg", raw: "lz4+lcm" }[item.output]
     }
-    plan.set(item.channel.id, { name: item.name, topic: item.channel.topic, convert: item.convert, lcm: item.lcm, action: item.action, output: item.output, statements: createStream(item.name, payloadModule, codec), seq: 0, written: 0 })
+    plan.set(item.channel.id, { name: item.name, topic: item.channel.topic, convert: item.convert, odom: isOdomItem(item), lcm: item.lcm, action: item.action, output: item.output, statements: createStream(item.name, payloadModule, codec), seq: 0, written: 0 })
 }
 if (plan.size === 0) {
     console.error(`no channels matched; convertible cdr schemas are ${Object.keys(CONVERTERS).join(", ")}, plus raw-LCM channels`)
@@ -623,7 +645,7 @@ for await (const message of reader.readMessages({ topics: [...plan.values()].map
         // read order is log time, which can run ahead of the stamps
         trimmed++
     } else {
-        if (converted.pose !== null && firstOdomStamp === null) {
+        if (entry.odom && firstOdomStamp === null) {
             firstOdomStamp = ts
             for (const scan of earlyScans) {
                 if (scan.ts >= firstOdomStamp) {
