@@ -424,61 +424,209 @@ export async function markup(image, items, styleOverrides = {}, { ruler = 0 } = 
     return canvas
 }
 
+/**
+ * A tile of a sheet.
+ * @typedef {{ image: any, caption?: string, items?: object[], w?: number, h?: number, cellW?: number, cellH?: number }} Tile
+ * @typedef {{ title?: string, tiles: Tile[] }} Row
+ */
+
 /** Images side by side (dir "h", common height) or stacked (dir "v", common width), with optional captions. */
-export async function concat(images, { dir = "h", gap = 4, background = "white", size = null, captions = [], captionPos = "tl", style = {} } = {}) {
+export async function concat(images, { dir = "h", gap = 4, background = "white", size = null, captions = [], captionPos = "tl", captionStyle = "bar", tileItems = [], title, style = {} } = {}) {
     await getEngine()
     const horizontal = dir === "h"
     const common = size ?? Math.max(...images.map((image) => horizontal ? image.height : image.width))
-    const panels = []
-    let along = 0
-    for (const image of images) {
+    const tiles = images.map((image, index) => {
         const scale = common / (horizontal ? image.height : image.width)
         const w = horizontal ? Math.round(image.width * scale) : common
         const h = horizontal ? common : Math.round(image.height * scale)
-        panels.push(horizontal ? { x: along, y: 0, w, h } : { x: 0, y: along, w, h })
-        along += (horizontal ? w : h) + gap
-    }
-    along -= gap
-    return compose(images, panels, horizontal ? along : common, horizontal ? common : along, { background, captions, captionPos, style })
+        return { image, caption: captions[index], items: tileItems[index], w, h }
+    })
+    const rows = horizontal ? [{ tiles }] : tiles.map((tile) => ({ tiles: [tile] }))
+    return await layoutSheet(rows, { gap, background, captionPos, captionStyle, title, style })
 }
 
 /** Images in a grid, each fit (aspect kept) and centred in a cell; cell size defaults to the first image's. */
-export async function grid(images, { cols = null, gap = 4, background = "white", cell = null, captions = [], captionPos = "tl", style = {} } = {}) {
+export async function grid(images, { cols = null, gap = 4, background = "white", cell = null, captions = [], captionPos = "tl", captionStyle = "bar", tileItems = [], rowTitles = [], title, style = {} } = {}) {
     await getEngine()
     const columns = cols ?? Math.ceil(Math.sqrt(images.length))
-    const rows = Math.ceil(images.length / columns)
     const [cellW, cellH] = cell ?? [images[0].width, images[0].height]
-    const panels = images.map((image, index) => {
+    const rows = []
+    images.forEach((image, index) => {
         const scale = Math.min(cellW / image.width, cellH / image.height)
-        const w = Math.round(image.width * scale)
-        const h = Math.round(image.height * scale)
-        const col = index % columns
-        const row = Math.floor(index / columns)
-        return { x: col * (cellW + gap) + Math.round((cellW - w) / 2), y: row * (cellH + gap) + Math.round((cellH - h) / 2), w, h }
+        const tile = { image, caption: captions[index], items: tileItems[index], w: Math.round(image.width * scale), h: Math.round(image.height * scale), cellW, cellH }
+        if (index % columns === 0) {
+            rows.push({ title: rowTitles[rows.length], tiles: [] })
+        }
+        rows.at(-1).tiles.push(tile)
     })
-    return compose(images, panels, columns * cellW + (columns - 1) * gap, rows * cellH + (rows - 1) * gap, { background, captions, captionPos, style })
+    return await layoutSheet(rows, { gap, background, captionPos, captionStyle, title, style, columns })
 }
 
-function compose(images, panels, width, height, { background, captions, captionPos, style }) {
+/**
+ * A whole sheet from a spec: { title, rows: [{ title, tiles: [tile] }] } or { tiles: [tile], cols }, where a tile is
+ * "path" or { image, caption, items } and items are in that image's own pixels. Tiles are scaled to a common height
+ * (spec.height, default the first image's) or fit into spec.cell [w, h]. Paths are relative to baseDir.
+ */
+export async function sheet(spec, { baseDir = ".", style = {} } = {}) {
+    await getEngine()
+    const specRows = spec.rows ?? chunk(spec.tiles ?? [], spec.cols ?? Math.ceil(Math.sqrt((spec.tiles ?? []).length)))
+        .map((tiles, index) => ({ title: spec.rowTitles?.[index], tiles }))
+    const resolve = (path) => path.startsWith("/") ? path : `${baseDir}/${path}`
+    const rows = await Promise.all(specRows.map(async (row) => {
+        const rowSpec = Array.isArray(row) ? { tiles: row } : row
+        const tiles = await Promise.all(rowSpec.tiles.map(async (tile) => {
+            const tileSpec = typeof tile === "string" ? { image: tile } : tile
+            return { ...tileSpec, image: await loadImage(resolve(tileSpec.image)), path: tileSpec.image }
+        }))
+        return { title: rowSpec.title, tiles }
+    }))
+    const all = rows.flatMap((row) => row.tiles)
+    if (!all.length) {
+        throw new Error("markup_image: the sheet has no tiles")
+    }
+    const [cellW, cellH] = spec.cell ?? [null, null]
+    const height = spec.height ?? all[0].image.height
+    for (const tile of all) {
+        const scale = cellW ? Math.min(cellW / tile.image.width, cellH / tile.image.height) : height / tile.image.height
+        tile.w = Math.round(tile.image.width * scale)
+        tile.h = Math.round(tile.image.height * scale)
+        if (cellW) {
+            tile.cellW = cellW
+            tile.cellH = cellH
+        }
+    }
+    const merged = { ...pick(spec, ["color", "textColor", "outlineColor", "fontSize", "strokeWidth", "font", "palette"]), ...dropEmpty(style) }
+    const out = await layoutSheet(rows, {
+        gap: spec.gap ?? 4,
+        background: spec.background ?? "white",
+        captionPos: spec.captionPos ?? "tl",
+        captionStyle: spec.captionStyle ?? "bar",
+        title: spec.title,
+        style: merged,
+    })
+    return { ...out, paths: all.map((tile) => tile.path) }
+}
+
+const chunk = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, index) => list.slice(index * size, (index + 1) * size))
+const pick = (object, keys) => Object.fromEntries(keys.filter((key) => object[key] !== undefined).map((key) => [key, object[key]]))
+const dropEmpty = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== null))
+
+/** Bar text: one font size that fits every line into width (never bigger than size). */
+function fitBarSize(texts, size, width, style) {
+    let fitted = size
+    for (const text of texts) {
+        for (const line of String(text).split(/\n|\\n/)) {
+            const measured = textWidth(line, size, style)
+            if (measured > width) {
+                fitted = Math.min(fitted, size * width / measured)
+            }
+        }
+    }
+    return Math.max(6, fitted)
+}
+
+const lineCount = (text) => String(text).split(/\n|\\n/).length
+
+/** A filled bar with left-aligned text (no halo: the bar is the background). */
+function barSvg(x, y, w, h, text, size, style, { fill, weight = 600 }) {
+    const pad = size * 0.45
+    const lines = String(text).split(/\n|\\n/)
+    const textTop = y + (h - lines.length * size * 1.2) / 2
+    return `<rect x="${num(x)}" y="${num(y)}" width="${num(w)}" height="${num(h)}" fill="${escapeXml(fill)}"/>` +
+        lines.map((line, index) =>
+            `<text x="${num(x + pad)}" y="${num(textTop + size * (0.95 + index * 1.2))}" font-size="${num(size)}" font-family="${escapeXml(style.font)}" ` +
+            `font-weight="${weight}" fill="${escapeXml(style.barTextColor)}" stroke="none">${escapeXml(line)}</text>`
+        ).join("")
+}
+
+/**
+ * Lays rows of tiles out (each tile drawn at w x h, centred in its cell), with caption bars above tiles, a title bar
+ * above each titled row, and a sheet title on top. Tile items are drawn in the tile's own pixels before scaling.
+ * @param {Row[]} rows
+ */
+async function layoutSheet(rows, { gap, background, captionPos, captionStyle, title, style, columns = null }) {
+    const base = { ...defaultStyle(1000, 1000, {}), ...dropEmpty(style) }
+    base.barTextColor = style.barTextColor ?? "black"
+    const barFill = style.barColor ?? "#ececec"
+    const headFill = style.headColor ?? "#d4d4d4"
+    const bars = captionStyle === "bar"
+    for (const row of rows) {
+        for (const tile of row.tiles) {
+            tile.cellW = tile.cellW ?? tile.w
+            tile.cellH = tile.cellH ?? tile.h
+        }
+    }
+    const rowWidth = (row) => {
+        const count = columns ?? row.tiles.length
+        const cellW = row.tiles[0].cellW
+        return columns ? count * cellW + (count - 1) * gap : row.tiles.reduce((total, tile) => total + tile.cellW, 0) + (row.tiles.length - 1) * gap
+    }
+    const width = Math.max(...rows.map(rowWidth))
+    const smallestCell = Math.min(...rows.flatMap((row) => row.tiles.map((tile) => Math.min(tile.cellW, tile.cellH))))
+    const captionSize = style.fontSize ?? Math.max(13, Math.round(smallestCell / 18))
+    const anyCaption = rows.some((row) => row.tiles.some((tile) => tile.caption))
+    const svg = []
+    const overlayItems = []
+    const panels = []
+    let y = 0
+    if (title) {
+        const size = fitBarSize([title], Math.round(captionSize * 1.5), width - captionSize, base)
+        const h = Math.round(lineCount(title) * size * 1.2 + size * 0.7)
+        svg.push(barSvg(0, y, width, h, title, size, base, { fill: headFill, weight: 700 }))
+        y += h + gap
+    }
+    for (const row of rows) {
+        if (row.title) {
+            const size = fitBarSize([row.title], Math.round(captionSize * 1.15), rowWidth(row) - captionSize, base)
+            const h = Math.round(lineCount(row.title) * size * 1.2 + size * 0.6)
+            svg.push(barSvg(0, y, rowWidth(row), h, row.title, size, base, { fill: headFill, weight: 700 }))
+            y += h
+        }
+        let captionH = 0
+        let captionFont = captionSize
+        if (bars && anyCaption) {
+            const lines = Math.max(1, ...row.tiles.map((tile) => tile.caption ? lineCount(tile.caption) : 1))
+            captionFont = Math.min(...row.tiles.map((tile) => fitBarSize([tile.caption ?? ""], captionSize, tile.cellW - captionSize * 0.9, base)))
+            captionH = Math.round(lines * captionFont * 1.2 + captionFont * 0.5)
+        }
+        const cellH = Math.max(...row.tiles.map((tile) => tile.cellH))
+        let x = 0
+        for (const tile of row.tiles) {
+            if (captionH) {
+                svg.push(barSvg(x, y, tile.cellW, captionH, tile.caption ?? "", captionFont, base, { fill: barFill }))
+            }
+            const panel = { x: x + Math.round((tile.cellW - tile.w) / 2), y: y + captionH + Math.round((cellH - tile.h) / 2), w: tile.w, h: tile.h }
+            panels.push(panel)
+            if (!bars && tile.caption) {
+                overlayItems.push({ type: "label", text: tile.caption, pos: captionPos, bounds: panel, fontSize: defaultStyle(panel.w, panel.h, style).fontSize })
+            }
+            tile.panel = panel
+            x += tile.cellW + gap
+        }
+        y += captionH + cellH + gap
+    }
+    const height = y - gap
     const canvas = createCanvas(width, height)
     const ctx = canvas.getContext("2d")
     ctx.fillStyle = background
     ctx.fillRect(0, 0, width, height)
-    images.forEach((image, index) => {
-        const panel = panels[index]
-        ctx.drawImage(image, panel.x, panel.y, panel.w, panel.h)
-    })
-    const items = []
-    panels.forEach((panel, index) => {
-        if (captions[index]) {
-            const panelStyle = defaultStyle(panel.w, panel.h, style)
-            items.push({ type: "label", text: captions[index], pos: captionPos, bounds: panel, fontSize: panelStyle.fontSize })
-        }
-    })
-    if (items.length) {
-        drawSvg(ctx, overlaySvg(width, height, items, defaultStyle(width, height, style)), width, height)
+    for (const tile of rows.flatMap((row) => row.tiles)) {
+        // marks drawn in the image's own pixels, sized so they read at the size the tile is shown
+        const shown = tile.w / tile.image.width
+        const tileStyle = { fontSize: Math.round(captionSize * 0.9 / shown), strokeWidth: Math.max(3, captionSize / 11) / shown, ...dropEmpty(style) }
+        const source = tile.items?.length ? await markup(tile.image, tile.items, tileStyle) : tile.image
+        ctx.drawImage(source, tile.panel.x, tile.panel.y, tile.panel.w, tile.panel.h)
     }
-    return { canvas, panels }
+    const body = svg.join("")
+    const overlay = overlayItems.length ? overlaySvg(width, height, overlayItems, defaultStyle(width, height, style)) : null
+    if (body) {
+        drawSvg(ctx, `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${body}</svg>`, width, height)
+    }
+    if (overlay) {
+        drawSvg(ctx, overlay, width, height)
+    }
+    const scales = rows.flatMap((row) => row.tiles.map((tile) => tile.w / tile.image.width))
+    return { canvas, panels, scales }
 }
 
 // --- output ----------------------------------------------------------------------
@@ -650,8 +798,11 @@ function styleFromOptions(options) {
     }
 }
 
-const panelReport = (paths, panels, scale) =>
-    panels.map((p, i) => `  ${paths[i]}: x=${Math.round(p.x * scale)} y=${Math.round(p.y * scale)} w=${Math.round(p.w * scale)} h=${Math.round(p.h * scale)}`).join("\n")
+const panelReport = (paths, panels, scales, scale) =>
+    panels.map((p, i) =>
+        `  ${paths[i]}: x=${Math.round(p.x * scale)} y=${Math.round(p.y * scale)} w=${Math.round(p.w * scale)} h=${Math.round(p.h * scale)}` +
+        (scales ? ` (${num(scales[i] * scale)} sheet px per image px)` : "")
+    ).join("\n")
 
 const defaultOutput = (input, suffix) => input.replace(/\.[^./]+$/, "") + `_${suffix}.png`
 
@@ -672,13 +823,25 @@ async function readSvgArgument(svg) {
     return Deno.readTextFileSync(svg)
 }
 
+/** The item options (shared by the main command and `--tile N` sections). */
+const itemOptions = (command) => command
+    .option("--label <text:string>", "Caption for the whole image (repeatable; \\n for new lines)", { collect: true })
+    .option("--label-pos <pos:string>", "tl, tc, tr, bl, bc, br", { default: "tl" })
+    .option("--box <x_y_w_h:string>", "Bounding box: x,y,w,h[:color] (repeatable)", { collect: true })
+    .option("--box-label <x_y_w_h_text:string>", "Bounding box with text above it: x,y,w,h,text[:color] (repeatable)", { collect: true })
+    .option("--xyxy", "Read --box/--box-label numbers as x1,y1,x2,y2 corners instead of x,y,w,h")
+    .option("--point <x_y_text:string>", "Dot with text beside it: x,y[,text][:color] (repeatable)", { collect: true })
+    .option("--circle <cx_cy_r_text:string>", "Circle outline: cx,cy,r[,text][:color] (repeatable)", { collect: true })
+    .option("--arrow <x1_y1_x2_y2_text:string>", "Arrow pointing at x2,y2, text at the tail: x1,y1,x2,y2[,text][:color] (repeatable)", { collect: true })
+    .option("--spec <file:string>", "Items as JSON: [{type: box|point|circle|arrow|label|text|svg, ...}] (- for stdin)")
+
 const styleOptions = (command) => command
     .option("-o, --output <path:string>", "Output .png, .jpg/.jpeg or .webp (default: <first image>_marked.png / _concat.png / _grid.png)")
     .option("--color <color:string>", "Default shape color (default #ff3b30); per item: --box 1,2,3,4:blue")
     .option("--palette", "Give each item without its own color the next of 10 distinct colors")
     .option("--text-color <color:string>", "Text fill (default black)")
     .option("--outline-color <color:string>", "Text halo and shape outline (default white)")
-    .option("--font-size <px:number>", "Text size in image px (default: shorter side / 28)")
+    .option("--font-size <px:number>", "Text size in image px (default: shorter side / 28; sheet captions: tile's shorter side / 18)")
     .option("--stroke-width <px:number>", "Shape line width in image px (default: shorter side / 320, min 2)")
     .option("--font <family:string>", "Inter (default) or JetBrains Mono")
     .option("--scale <factor:number>", "Scale the final image (e.g. 0.5)", { default: 1 })
@@ -689,39 +852,157 @@ const layoutOptions = (command) => styleOptions(command)
     .option("--background <color:string>", "Gap / letterbox color", { default: "white" })
     .option("--captions <list:string>", "Comma-separated caption per image")
     .option("--caption <text:string>", "Caption for the next image (repeatable; use instead of --captions when captions have commas)", { collect: true })
-    .option("--caption-pos <pos:string>", "tl, tc, tr, bl, bc, br", { default: "tl" })
+    .option("--caption-style <style:string>", "bar (a strip above each image, default) or overlay (text on the image)", { default: "bar" })
+    .option("--caption-pos <pos:string>", "Where overlay captions go: tl, tc, tr, bl, bc, br", { default: "tl" })
+    .option("--title <text:string>", "Title bar across the top of the sheet")
+    .option("--bar-color <color:string>", "Caption bar color (default #ececec)")
+    .option("--head-color <color:string>", "Title and row-title bar color (default #d4d4d4)")
+    .option("--tile <n:number>", "Item options right after --tile N (--box, --arrow, ... in that image's own pixels) mark up image N (1 = first); repeatable")
 
 const captionsOf = (options) => options.caption?.length ? options.caption : options.captions ? options.captions.split(",") : []
 
-const concatCommand = () => layoutOptions(new Command())
-    .description("Put images side by side (-d h, common height) or stacked (-d v, common width)")
+const sheetStyle = (options) => ({ ...styleFromOptions(options), barColor: options.barColor, headColor: options.headColor })
+
+/** Items from the main command's item options (spec, flags, svg). */
+async function itemsOf(options, svgArgument) {
+    const items = [
+        ...(options.spec ? await readSpec(options.spec) : []),
+        ...itemsFromOptions(options),
+    ]
+    const svg = await readSvgArgument(svgArgument)
+    if (svg) {
+        items.push({ type: "svg", svg })
+    }
+    return items
+}
+
+const TILE_FLAGS = new Set(["--xyxy", "--palette"])
+const TILE_VALUES = new Set(["--label", "--label-pos", "--box", "--box-label", "--point", "--circle", "--arrow", "--spec", "--svg", "--color", "--text-color", "--outline-color", "--font-size", "--stroke-width"])
+
+/** Pulls `--tile N <item options...>` sections out of concat/grid args: [rest, Map(index -> args)]. */
+export function splitTileArgs(args) {
+    const rest = []
+    const tiles = new Map()
+    for (let i = 0; i < args.length; i++) {
+        const tileMatch = args[i].match(/^--tile(?:=(.*))?$/)
+        if (!tileMatch) {
+            rest.push(args[i])
+            continue
+        }
+        const value = tileMatch[1] ?? args[++i]
+        const index = Number(value)
+        if (!Number.isInteger(index) || index < 1) {
+            throw new Error(`markup_image: --tile wants an image number from 1, got ${JSON.stringify(value)}`)
+        }
+        const section = tiles.get(index - 1) ?? []
+        while (i + 1 < args.length) {
+            const [flag] = args[i + 1].split("=")
+            if (TILE_FLAGS.has(flag)) {
+                section.push(args[++i])
+            } else if (TILE_VALUES.has(flag)) {
+                section.push(args[++i])
+                if (!args[i].includes("=")) {
+                    section.push(args[++i])
+                }
+            } else {
+                break
+            }
+        }
+        tiles.set(index - 1, section)
+    }
+    return [rest, tiles]
+}
+
+/** Items for each tile from its `--tile` section. */
+async function tileItemsOf(tileArgs) {
+    const out = []
+    for (const [index, args] of tileArgs) {
+        let parsed = null
+        await itemOptions(new Command())
+            .option("--svg <svg:string>", "svg string or file")
+            .option("--color <color:string>", "")
+            .option("--palette", "")
+            .option("--text-color <color:string>", "")
+            .option("--outline-color <color:string>", "")
+            .option("--font-size <px:number>", "")
+            .option("--stroke-width <px:number>", "")
+            .noExit()
+            .action((options) => {
+                parsed = options
+            })
+            .parse(args)
+        const items = await itemsOf(parsed, parsed.svg)
+        const style = dropEmpty(styleFromOptions(parsed))
+        out[index] = items.map((item) => ({ ...pick(style, ["color", "textColor", "outlineColor", "fontSize", "strokeWidth"]), ...item }))
+        if (parsed.palette) {
+            out[index].forEach((item, itemIndex) => {
+                item.color = item.color ?? PALETTE[itemIndex % PALETTE.length]
+            })
+        }
+    }
+    return out
+}
+
+const concatCommand = (tileArgs) => layoutOptions(new Command())
+    .description("Put images side by side (-d h, common height) or stacked (-d v, common width), captions in bars above them")
     .arguments("<images...:string>")
     .option("-d, --dir <dir:string>", "h or v", { default: "h" })
     .option("--size <px:number>", "Common height (h) or width (v); default the largest")
-    .example("real | sim", "dtk markup_image concat real.jpg sim.png --captions real,sim -o compare.png")
+    .example("real | before | after", "dtk markup_image concat real.jpg before.png after.png --captions real,before,after --tile 3 --arrow 900,200,700,350,'roof too low' -o cmp.jpg")
     .action(async (options, ...paths) => {
         const images = await Promise.all(paths.map(loadImage))
-        const { canvas, panels } = await concat(images, { dir: options.dir, gap: options.gap, background: options.background, size: options.size, captions: captionsOf(options), captionPos: options.captionPos, style: styleFromOptions(options) })
+        const { canvas, panels, scales } = await concat(images, {
+            dir: options.dir, gap: options.gap, background: options.background, size: options.size, captions: captionsOf(options),
+            captionPos: options.captionPos, captionStyle: options.captionStyle, title: options.title, tileItems: await tileItemsOf(tileArgs), style: sheetStyle(options),
+        })
         const output = options.output ?? defaultOutput(paths[0], "concat")
-        report(output, await save(canvas, output, options), "\n" + panelReport(paths, panels, options.scale))
+        report(output, await save(canvas, output, options), "\n" + panelReport(paths, panels, scales, options.scale))
     })
 
-const gridCommand = () => layoutOptions(new Command())
-    .description("Put images in a grid (row by row), each fit into a cell and centred")
+const gridCommand = (tileArgs) => layoutOptions(new Command())
+    .description("Put images in a grid (row by row), each fit into a cell and centred, captions in bars above them")
     .arguments("<images...:string>")
     .option("--cols <n:number>", "Columns (default: ceil(sqrt(count)))")
     .option("--cell <size:string>", "Cell size (default: the first image's size)")
+    .option("--row-title <text:string>", "Title bar above the next row (repeatable)", { collect: true })
     .example("3x2 with captions", "dtk markup_image grid --cols 3 a.png b.png c.png d.png e.png f.png --captions a,b,c,d,e,f -o grid.png")
     .action(async (options, ...paths) => {
         const images = await Promise.all(paths.map(loadImage))
         const cell = options.cell ? options.cell.toLowerCase().split("x").map(Number) : null
-        const { canvas, panels } = await grid(images, { cols: options.cols, gap: options.gap, background: options.background, cell, captions: captionsOf(options), captionPos: options.captionPos, style: styleFromOptions(options) })
+        const { canvas, panels, scales } = await grid(images, {
+            cols: options.cols, gap: options.gap, background: options.background, cell, captions: captionsOf(options), captionPos: options.captionPos,
+            captionStyle: options.captionStyle, rowTitles: options.rowTitle ?? [], title: options.title, tileItems: await tileItemsOf(tileArgs), style: sheetStyle(options),
+        })
         const output = options.output ?? defaultOutput(paths[0], "grid")
-        report(output, await save(canvas, output, options), "\n" + panelReport(paths, panels, options.scale))
+        report(output, await save(canvas, output, options), "\n" + panelReport(paths, panels, scales, options.scale))
+    })
+
+/** Runs one sheet spec (an object) and writes it. */
+async function runSheet(spec, baseDir, options) {
+    const { canvas, panels, scales, paths } = await sheet(spec, { baseDir, style: sheetStyle(options) })
+    const output = options.output ?? spec.output ?? "sheet.png"
+    const resolved = output.startsWith("/") || options.output ? output : `${baseDir}/${output}`
+    const saveOptions = { scale: options.scale !== 1 ? options.scale : spec.scale ?? 1, quality: spec.quality ?? options.quality }
+    report(resolved, await save(canvas, resolved, saveOptions), "\n" + panelReport(paths, panels, scales, saveOptions.scale))
+}
+
+const sheetCommand = () => styleOptions(new Command())
+    .description(
+        "A whole comparison sheet from JSON: {title, rows: [{title, tiles: [...]}]} or {tiles: [...], cols}. A tile is \"path\" or\n" +
+            "{image, caption, items: [...]} with items (as in --spec) in that image's own pixels. Tiles scale to a common height\n" +
+            "(height, default the first image's) or fit cell [w, h]. Also: gap, background, captionStyle (bar|overlay), output,\n" +
+            "scale, quality, fontSize, color. Paths are relative to the spec file. - reads stdin.",
+    )
+    .arguments("<spec:string>")
+    .example("real | sim per view", "dtk markup_image sheet sheet.json -o sheet.jpg")
+    .action(async (options, specPath) => {
+        const text = specPath === "-" ? await new Response(Deno.stdin.readable).text() : Deno.readTextFileSync(specPath)
+        const baseDir = specPath === "-" ? "." : specPath.includes("/") ? specPath.replace(/\/[^/]*$/, "") : "."
+        await runSheet(JSON.parse(text), baseDir, options)
     })
 
 /** A fresh command tree (cliffy keeps parsed state on it, so batch builds one per job). */
-const mainCommand = () => styleOptions(new Command())
+const mainCommand = (tileArgs = new Map()) => itemOptions(styleOptions(new Command()))
     .name("markup_image")
     .description(
         "Draw on an image. The SVG overlay's viewBox is the image's pixel size, so SVG coordinates are image pixels:\n" +
@@ -729,15 +1010,6 @@ const mainCommand = () => styleOptions(new Command())
             "[svg] is an svg string, a .svg file, or - for stdin: a fragment (<rect .../>) or a whole <svg>.",
     )
     .arguments("<image:string> [svg:string]")
-    .option("--label <text:string>", "Caption for the whole image (repeatable; \\n for new lines)", { collect: true })
-    .option("--label-pos <pos:string>", "tl, tc, tr, bl, bc, br", { default: "tl" })
-    .option("--box <x_y_w_h:string>", "Bounding box: x,y,w,h[:color] (repeatable)", { collect: true })
-    .option("--box-label <x_y_w_h_text:string>", "Bounding box with text above it: x,y,w,h,text[:color] (repeatable)", { collect: true })
-    .option("--xyxy", "Read --box/--box-label numbers as x1,y1,x2,y2 corners instead of x,y,w,h")
-    .option("--point <x_y_text:string>", "Dot with text beside it: x,y[,text][:color] (repeatable)", { collect: true })
-    .option("--circle <cx_cy_r_text:string>", "Circle outline: cx,cy,r[,text][:color] (repeatable)", { collect: true })
-    .option("--arrow <x1_y1_x2_y2_text:string>", "Arrow pointing at x2,y2, text at the tail: x1,y1,x2,y2[,text][:color] (repeatable)", { collect: true })
-    .option("--spec <file:string>", "Items as JSON: [{type: box|point|circle|arrow|label|text|svg, ...}] (- for stdin)")
     .option("--ruler [step:number]", "Numbered grid lines every step px (default ~1/8 of the shorter side), to read coordinates off")
     .option("--info", "Print the image's size and exit")
     .example("boxes", "dtk markup_image photo.jpg --box 120,80,200,150 --box-label 400,60,180,220,person:blue -o out.png")
@@ -749,27 +1021,27 @@ const mainCommand = () => styleOptions(new Command())
             console.log(`${image.width}x${image.height}`)
             return
         }
-        const items = [
-            ...(options.spec ? await readSpec(options.spec) : []),
-            ...itemsFromOptions(options),
-        ]
-        const svg = await readSvgArgument(svgArgument)
-        if (svg) {
-            items.push({ type: "svg", svg })
-        }
-        const canvas = await markup(image, items, styleFromOptions(options), { ruler: options.ruler ?? 0 })
+        const canvas = await markup(image, await itemsOf(options, svgArgument), styleFromOptions(options), { ruler: options.ruler ?? 0 })
         const output = options.output ?? defaultOutput(imagePath, "marked")
         report(output, await save(canvas, output, options))
     })
-    .command("concat", concatCommand())
-    .command("grid", gridCommand())
+    .command("concat", concatCommand(tileArgs))
+    .command("grid", gridCommand(tileArgs))
+    .command("sheet", sheetCommand())
     .command("batch", batchCommand())
+
+/** Parses and runs one command line (concat/grid get their --tile sections split off first). */
+async function run(args, { exit = true } = {}) {
+    const [rest, tileArgs] = ["concat", "grid"].includes(args[0]) ? splitTileArgs(args) : [args, new Map()]
+    const command = mainCommand(tileArgs)
+    await (exit ? command : command.noExit()).parse(rest)
+}
 
 function batchCommand() {
     return new Command()
         .description(
-            "Run many jobs in one process, so each costs only its own work (no startup): one job per line of <jobs>,\n" +
-                "a JSON array of the arguments you would give markup_image (\"concat\"/\"grid\" first for those). - reads stdin.",
+            "Run many jobs in one process, so each costs only its own work (no startup). One job per line of <jobs>: a JSON array of\n" +
+                "the arguments you would give markup_image (\"concat\"/\"grid\"/\"sheet\" first for those), or a sheet spec object. - reads stdin.",
         )
         .arguments("<jobs:string>")
         .example("two frames", `printf '%s\\n' '["a.jpg","--box","10,10,50,50","-o","a_out.png"]' '["concat","a_out.png","b.jpg","-o","ab.png"]' | dtk markup_image batch -`)
@@ -779,11 +1051,14 @@ function batchCommand() {
             let failed = 0
             for (const [index, line] of lines.entries()) {
                 try {
-                    const args = JSON.parse(line)
-                    if (!Array.isArray(args) || args[0] === "batch") {
-                        throw new Error("a job is a JSON array of markup_image arguments")
+                    const job = JSON.parse(line)
+                    if (Array.isArray(job) && job[0] !== "batch") {
+                        await run(job.map(String), { exit: false })
+                    } else if (job && typeof job === "object" && !Array.isArray(job)) {
+                        await runSheet(job, ".", { scale: 1, quality: 92 })
+                    } else {
+                        throw new Error("a job is a JSON array of markup_image arguments or a sheet spec object")
                     }
-                    await mainCommand().noExit().parse(args.map(String))
                 } catch (error) {
                     failed += 1
                     console.error(`job ${index + 1}: ${error.message}`)
@@ -797,7 +1072,7 @@ function batchCommand() {
 
 if (import.meta.main) {
     try {
-        await mainCommand().parse(Deno.args)
+        await run(Deno.args)
     } catch (error) {
         console.error(error.message)
         Deno.exit(1)
