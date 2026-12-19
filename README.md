@@ -38,6 +38,7 @@ Everything after the tool name is handed to the tool untouched.
 | `urdf_to_usd` | Turn URDFs/xacros (or a dimos RobotModel call) into dimos skeleton USDs, every mesh once in a shared `meshes.usdc` (needs a dimos checkout) |
 | `heatmap` | Top-down render of a recording: the finished global_map by default (or a scan stream placed through tf), with the trajectory over it |
 | `to_video` | Turn an image stream in a memory2 recording into an mp4 |
+| `markup_image` | Boxes, labeled boxes, captions, points, circles, arrows or any SVG over an image, in image pixels (SVG viewBox = 0 0 W H); `concat` / `grid` with captions. Deno + resvg + Skia, no python; macOS and x86_64 Linux (no aarch64-linux Skia build) |
 | `db_to_mcap` | Convert a memory2 `.db` into a ROS 2 `.mcap` (needs a dimos checkout and `uv`) |
 | `mcap_to_db` | Copy ROS 2 topics out of an `.mcap` into a memory2 `.db`, re-encoded as LCM |
 | `web_ctrl` | Web control panel and live viewer for a robot over zenoh |
@@ -343,9 +344,10 @@ dtk skills install         # install or update all of them into ~/.claude/skills
 - `pr_review_self <pr>`: fixes your own PR until `dtk pr_check` is clean (what the PR guard has agents do).
 - `pr_check_add_check`: how to add a checker to `dtk pr_check`.
 - `dimos_messages`: rules for stream message types (reuse first; never carry other data in `seq`/`frame_id`).
+- `markup-image`: annotating images with `dtk markup_image` (bounding boxes, labels, arrows, SVG overlays, side-by-side, grids).
 
-The skills live in dimstack (`skills/jeff-hykin/`); `dtk skills install` pulls dimstack and copies them. A new one
-also needs its name in `commands/skills.js`.
+The skills live in dimstack (`skills/jeff-hykin/`); `dtk skills install` pulls dimstack and copies them; every
+folder there is a skill.
 
 ### One change across every Desktop app
 
