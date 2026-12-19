@@ -1,6 +1,6 @@
 import { Command } from "jsr:@cliffy/command@1.0.0-rc.7"
 import { toolsByName } from "../registry.js"
-import { binaryPathOf, cacheDir, runtimePathOf } from "../tool_store.js"
+import { binaryPathOf, cacheDir, flakeDirOf, runtimePathOf } from "../tool_store.js"
 
 export default new Command()
     .name("remove")
@@ -11,7 +11,9 @@ export default new Command()
         if (!tool) {
             throw new Error(`dtk: no such tool: ${name}`)
         }
-        const path = tool.kind === "binary" ? binaryPathOf(tool) : `${cacheDir}/tools/${tool.name}`
+        const path = tool.kind === "flake"
+            ? flakeDirOf(tool)
+            : (tool.kind === "binary" ? binaryPathOf(tool) : `${cacheDir}/tools/${tool.name}`)
         try {
             Deno.removeSync(path, { recursive: true })
             console.log(`removed ${path}`)

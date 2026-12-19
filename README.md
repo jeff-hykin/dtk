@@ -45,6 +45,7 @@ Everything after the tool name is handed to the tool untouched.
 | `icp_stitch` | Offline loop-closure post-processing: tag PGO + ICP stitching |
 | `mod_info` | A dimos module's streams, rpcs, child processes and file I/O from its source, and a scan of a blueprint file for streams that won't connect |
 | `g1_cmd` | Drive a Unitree G1's loco service over DDS: damp, stiffen, self-balance, get up |
+| `scene_toolkit` | 3D assets -> simulator-ready USD: `dtk scene_toolkit mesh-to-usd in.glb out.usda --collision-hulls`, plus mjcf-to-usd, blender-to-usd, usdcat/usdtree/usdchecker/usdzip, coacd, gltf-transform, assimp ([repo](https://github.com/jeff-hykin/scene_toolkit)) |
 
 `dtk list` has the full set — `db_cp`, `db_delete`, `db_rename`, `db_tree`, `db_to_rrd`,
 `tf_check`, `mcap_edit` and `mcap_check` are there too.
@@ -54,6 +55,11 @@ are precompiled binaries pulled from their own repo's latest release, for `x86_6
 `aarch64-linux` and `aarch64-macos`. `lite_record`'s linux builds come out of nix and are not
 static, so dtk also fetches and imports their runtime closure — which means nix has to be
 installed there.
+
+`scene_toolkit` is a nix flake (needs nix): the first run builds it from the repo's latest commit,
+mostly from nixpkgs' binary cache, behind an out-link in dtk's cache so garbage collection keeps it.
+`dtk update scene_toolkit` moves to a newer commit. Blender (`blender-to-usd`) is its own package and
+is only fetched when that command is used.
 
 ### Driving a G1
 

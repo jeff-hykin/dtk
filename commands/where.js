@@ -1,6 +1,6 @@
 import { Command } from "jsr:@cliffy/command@1.0.0-rc.7"
 import { toolsByName } from "../registry.js"
-import { binaryPathOf, runningFromSource, scriptPathOf, sourceBase } from "../tool_store.js"
+import { binaryPathOf, flakeDirOf, runningFromSource, scriptPathOf, sourceBase } from "../tool_store.js"
 
 export default new Command()
     .name("where")
@@ -11,7 +11,9 @@ export default new Command()
         if (!tool) {
             throw new Error(`dtk: no such tool: ${name}`)
         }
-        if (tool.kind === "binary") {
+        if (tool.kind === "flake") {
+            console.log(`${flakeDirOf(tool)}/default`)
+        } else if (tool.kind === "binary") {
             console.log(binaryPathOf(tool))
         } else if (runningFromSource) {
             console.log(new URL(tool.entry, sourceBase).pathname)

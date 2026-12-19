@@ -16,7 +16,7 @@ export default new Command()
         for (const tool of wanted) {
             // A binary is fetched even from a checkout -- it is never in the repo --
             // but a script is used in place, and there is nothing to update.
-            if (runningFromSource && tool.kind !== "binary") {
+            if (runningFromSource && tool.kind !== "binary" && tool.kind !== "flake") {
                 console.log(`${tool.name} comes from this checkout; use git`)
                 continue
             }

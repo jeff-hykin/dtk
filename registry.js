@@ -3,6 +3,7 @@
 // kind: "deno"   — a self-contained deno script, fetched into the cache and run
 // kind: "python" — run through `uv run`, with the project resolved by python.js
 // kind: "binary" — a precompiled executable pulled from a github release
+// kind: "flake"  — a nix flake built by nix; `dtk <name> <command> args` runs <command> from it
 //
 // A python tool says what it imports rather than where it lives:
 // `needsDimosModule` is the module path that decides which dimos checkout can
@@ -399,6 +400,16 @@ export const tools = [
             "aarch64-unknown-linux-gnu": "icp_stitch-aarch64-linux",
             "aarch64-apple-darwin": "icp_stitch-aarch64-macos",
         },
+    },
+    {
+        name: "scene_toolkit",
+        kind: "flake",
+        description: "3D assets -> simulator-ready USD: mesh-to-usd, mjcf-to-usd, blender-to-usd, usdcat/usdtree/usdchecker/usdzip, coacd, gltf-transform, assimp",
+        flake: "github:jeff-hykin/scene_toolkit",
+        // run with no command: this one lists the rest
+        defaultCommand: "scene-toolkit",
+        // commands that live in another package of the flake (blender is ~1 GB, so it is its own)
+        packages: { "blender-to-usd": "blender", "blender": "blender" },
     },
 ]
 

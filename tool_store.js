@@ -31,6 +31,9 @@ const currentStamp = (tool) =>
     [version, sourceBase, tool.entry, ...(tool.extraFiles || [])].join("\n") + "\n"
 
 export function isDownloaded(tool) {
+    if (tool.kind === "flake") {
+        return flakeIsBuilt(tool, "default")
+    }
     // a binary is never in the checkout, so this one is asked even from source
     if (tool.kind === "binary") {
         try {
@@ -66,6 +69,9 @@ export function binaryPathOf(tool) {
 
 // Returns the path to the thing that should be executed.
 export async function ensureDownloaded(tool, { force = false } = {}) {
+    if (tool.kind === "flake") {
+        return await ensureFlake(tool, "default", { force })
+    }
     if (tool.kind === "binary") {
         return await ensureBinary(tool, { force })
     }
@@ -259,6 +265,9 @@ async function downloadAsset(tool, assetName, destination) {
 // (a HEAD that failed, nothing recorded) counts as stale, so the fallback is to
 // download rather than to skip.
 export async function isCurrent(tool) {
+    if (tool.kind === "flake") {
+        return await flakeIsCurrent(tool)
+    }
     if (tool.kind !== "binary") {
         return isDownloaded(tool)
     }
@@ -307,6 +316,9 @@ async function downloadWithGh(tool, assetName, temporaryPath, status) {
 }
 
 export async function runTool(tool, args) {
+    if (tool.kind === "flake") {
+        return await runFlake(tool, args)
+    }
     const path = await ensureDownloaded(tool)
     let command = null
     if (tool.kind === "python") {
@@ -363,5 +375,131 @@ export async function runTool(tool, args) {
         })
     }
     const { code } = await command.output()
+    return code
+}
+
+// A flake tool lives behind a gc-rooting out-link in the cache, with the built revision beside it
+const nixFlags = ["--extra-experimental-features", "nix-command flakes"]
+
+export const flakeDirOf = (tool) => `${cacheDir}/flakes/${tool.name}`
+const flakeLinkOf = (tool, pkg) => `${flakeDirOf(tool)}/${pkg}`
+const flakeRevOf = (tool) => `${flakeDirOf(tool)}/.rev`
+
+function flakeIsBuilt(tool, pkg) {
+    try {
+        // statSync follows the link, so a link whose target was deleted is not built
+        Deno.statSync(flakeLinkOf(tool, pkg))
+        return true
+    } catch (error) {
+        return false
+    }
+}
+
+async function nix(args, { quiet = false } = {}) {
+    let output = null
+    try {
+        output = await new Deno.Command("nix", {
+            args: [...nixFlags, ...args],
+            stdout: "piped",
+            stderr: quiet ? "piped" : "inherit",
+        }).output()
+    } catch (error) {
+        if (error instanceof Deno.errors.NotFound) {
+            throw new DtkError(
+                "dtk: this tool is built with nix, which is not installed\n" +
+                "     install it: curl -fsSL https://install.determinate.systems/nix | sh -s -- install",
+            )
+        }
+        throw error
+    }
+    return { success: output.success, stdout: new TextDecoder().decode(output.stdout).trim() }
+}
+
+async function latestFlakeRev(tool) {
+    const { success, stdout } = await nix(["flake", "metadata", "--json", "--refresh", tool.flake], { quiet: true })
+    if (!success) {
+        return null
+    }
+    const metadata = JSON.parse(stdout)
+    return metadata.locked?.rev ?? metadata.revision ?? null
+}
+
+async function ensureFlake(tool, pkg, { force = false } = {}) {
+    const link = flakeLinkOf(tool, pkg)
+    if (!force && flakeIsBuilt(tool, pkg)) {
+        return link
+    }
+    Deno.mkdirSync(flakeDirOf(tool), { recursive: true })
+    // reuse the recorded revision so on-demand packages match the default one
+    let rev = null
+    if (!force) {
+        try {
+            rev = Deno.readTextFileSync(flakeRevOf(tool)).trim() || null
+        } catch (error) {
+            // nothing built yet
+        }
+    }
+    if (rev === null) {
+        rev = await latestFlakeRev(tool)
+    }
+    const ref = rev ? `${tool.flake}/${rev}` : tool.flake
+    console.error(`dtk: building ${tool.name}${pkg === "default" ? "" : ` (${pkg})`} with nix from ${ref}`)
+    const { success } = await nix(["build", ...(force ? ["--refresh"] : []), "--out-link", link, `${ref}#${pkg}`])
+    if (!success) {
+        throw new DtkError(`dtk: nix could not build ${ref}#${pkg}`)
+    }
+    if (rev) {
+        Deno.writeTextFileSync(flakeRevOf(tool), `${rev}\n`)
+    }
+    // an update makes every other package built earlier stale too; drop them so they rebuild on use
+    if (force) {
+        for (const entry of Deno.readDirSync(flakeDirOf(tool))) {
+            if (entry.isSymlink && entry.name !== pkg) {
+                Deno.removeSync(`${flakeDirOf(tool)}/${entry.name}`)
+            }
+        }
+    }
+    return link
+}
+
+async function flakeIsCurrent(tool) {
+    if (!flakeIsBuilt(tool, "default")) {
+        return false
+    }
+    let built = null
+    try {
+        built = Deno.readTextFileSync(flakeRevOf(tool)).trim()
+    } catch (error) {
+        return false
+    }
+    const latest = await latestFlakeRev(tool)
+    return latest !== null && latest === built
+}
+
+async function runFlake(tool, args) {
+    const [first, ...rest] = args
+    let command = tool.defaultCommand
+    let commandArgs = args
+    if (first !== undefined && !first.startsWith("-")) {
+        command = first
+        commandArgs = rest
+    }
+    const pkg = tool.packages?.[command] ?? "default"
+    const program = `${await ensureFlake(tool, pkg)}/bin/${command}`
+    try {
+        Deno.statSync(program)
+    } catch (error) {
+        const commands = [...Deno.readDirSync(`${flakeLinkOf(tool, pkg)}/bin`)].map((each) => each.name).sort()
+        throw new DtkError(
+            `dtk: ${tool.name} has no command ${command}\n` +
+            `     commands: ${[...commands, ...Object.keys(tool.packages ?? {})].join(", ")}`,
+        )
+    }
+    const { code } = await new Deno.Command(program, {
+        args: commandArgs,
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+    }).output()
     return code
 }

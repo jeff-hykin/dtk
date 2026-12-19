@@ -9,6 +9,7 @@ const KINDS = {
     deno: { label: "deno", color: cyan },
     python: { label: "python", color: yellow },
     binary: { label: "binary", color: magenta },
+    flake: { label: "nix flake", color: green },
 }
 
 export default new Command()
@@ -37,7 +38,7 @@ export default new Command()
             console.log("")
             console.log(`${heading(label)} ${dim(`(${group.length})`)}`)
             for (const tool of group) {
-                const state = runningFromSource && kind !== "binary"
+                const state = runningFromSource && kind !== "binary" && kind !== "flake"
                     ? dim("source")
                     : (isDownloaded(tool) ? green("ready") : dim("     ·"))
                 console.log(`  ${pad(color(tool.name), width)}  ${pad(state, 6)}  ${dim(tool.description)}`)
