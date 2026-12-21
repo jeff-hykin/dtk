@@ -269,6 +269,14 @@ export const tools = [
         withPackages: ["scipy"],
     },
     {
+        name: "data_latency",
+        kind: "python",
+        description: "How stale each stream of a dimos mcap recording was when published (publish time minus the message's ts)",
+        entry: "tools/data_latency.py",
+        formats: ["mcap"],
+        needsDimosModule: ["dimos/msgs/sensor_msgs/PointCloud2.py"],
+    },
+    {
         name: "data_add",
         kind: "python",
         description: "Replay a recording through dimos modules and write their outputs back into it",

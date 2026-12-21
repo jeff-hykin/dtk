@@ -467,6 +467,13 @@ export default new Command()
         accepts: ["db"],
         argumentsLine: "<recording.db> [--fix]",
     }))
+    .command("latency", passthrough({
+        name: "latency",
+        description: "How stale each stream was when published (publish time minus the message's ts): p50/p90/p99/max and the longest gap; --at T --span S lists every message around one moment",
+        tool: "data_latency",
+        accepts: ["mcap"],
+        argumentsLine: "<recording.mcap> [--streams A B] [--at SECONDS --span SECONDS]",
+    }))
     .command("dedup_points", passthrough({
         name: "dedup_points",
         description: "Drop the points a lidar re-sends from the scan before (the Go2 L1 repeats part of each cloud), in place: GSC's drop_reseen_points test",
