@@ -14,6 +14,15 @@ const FONTS = {
     "JetBrainsMono-Medium.ttf": "https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@v2.304/fonts/ttf/JetBrainsMono-Medium.ttf",
     "JetBrainsMono-Bold.ttf": "https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@v2.304/fonts/ttf/JetBrainsMono-Bold.ttf",
 }
+// fonts that can't be fetched from a CDN (licensed), used when installed: family -> [regular, bold] candidates
+const SYSTEM_FONTS = {
+    "Times New Roman": [
+        "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+        "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman_Bold.ttf",
+    ],
+}
 
 // @gfx/canvas has no linux-aarch64 build, so there we use ours (tools/build_skia_canvas_linux_aarch64.sh) via DENO_SKIA_PATH
 const LINUX_ARM_SKIA = {
@@ -96,7 +105,18 @@ async function getEngine() {
     // canvas only measures text, so one face per family is enough
     Fonts.register(byName["Inter-SemiBold.otf"], "Inter")
     Fonts.register(byName["JetBrainsMono-Bold.ttf"], "JetBrains Mono")
-    engine = { fonts, measurer: createCanvas(8, 8).getContext("2d") }
+    const measurable = new Set(["Inter", "JetBrains Mono"])
+    for (const [family, paths] of Object.entries(SYSTEM_FONTS)) {
+        for (const path of paths) {
+            const bytes = await Deno.readFile(path).catch(() => null)
+            if (bytes) {
+                fonts.push(bytes)
+                Fonts.register(bytes, family)
+                measurable.add(family)
+            }
+        }
+    }
+    engine = { fonts, measurable, measurer: createCanvas(8, 8).getContext("2d") }
     return engine
 }
 
@@ -156,7 +176,7 @@ export function defaultStyle(width, height, overrides = {}) {
 
 function textWidth(text, size, style) {
     const ctx = engine.measurer
-    ctx.font = `${size}px ${style.font === "JetBrains Mono" ? "JetBrains Mono" : "Inter"}`
+    ctx.font = `${size}px ${engine.measurable.has(style.font) ? style.font : "Inter"}`
     return ctx.measureText(text).width
 }
 
@@ -364,7 +384,7 @@ function drawSvg(ctx, svg, width, height) {
             loadSystemFonts: false,
             defaultFontFamily: "Inter",
             sansSerifFamily: "Inter",
-            serifFamily: "Inter",
+            serifFamily: engine.measurable.has("Times New Roman") ? "Times New Roman" : "Inter",
             monospaceFamily: "JetBrains Mono",
         },
     })
@@ -495,7 +515,7 @@ export async function sheet(spec, { baseDir = ".", style = {} } = {}) {
             tile.cellH = cellH
         }
     }
-    const merged = { ...pick(spec, ["color", "textColor", "outlineColor", "fontSize", "strokeWidth", "font", "palette"]), ...dropEmpty(style) }
+    const merged = { ...pick(spec, ["color", "textColor", "outlineColor", "fontSize", "strokeWidth", "font", "fontWeight", "palette"]), ...dropEmpty(style) }
     const out = await layoutSheet(rows, {
         gap: spec.gap ?? 4,
         background: spec.background ?? "white",
@@ -794,6 +814,7 @@ function styleFromOptions(options) {
         fontSize: options.fontSize,
         strokeWidth: options.strokeWidth,
         font: options.font,
+        fontWeight: options.fontWeight,
         palette: options.palette,
     }
 }
@@ -843,7 +864,8 @@ const styleOptions = (command) => command
     .option("--outline-color <color:string>", "Text halo and shape outline (default white)")
     .option("--font-size <px:number>", "Text size in image px (default: shorter side / 28; sheet captions: tile's shorter side / 18)")
     .option("--stroke-width <px:number>", "Shape line width in image px (default: shorter side / 320, min 2)")
-    .option("--font <family:string>", "Inter (default) or JetBrains Mono")
+    .option("--font <family:string>", "Inter (default), JetBrains Mono, or Times New Roman (when installed)")
+    .option("--font-weight <weight:number>", "Text weight (default 600; 400 = regular)")
     .option("--scale <factor:number>", "Scale the final image (e.g. 0.5)", { default: 1 })
     .option("--quality <q:number>", "jpg/webp quality", { default: 92 })
 
