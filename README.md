@@ -315,9 +315,9 @@ commits not on the dependency's main branch; new message types and `seq` misuse;
 
 The output has standard sections (`summary`, `github`, `skills` to load, `messages` to act on, `exception_list`
 status, each checker's own data under `checks`, and `errors`). A checker that fails is reported and the others
-still run. Each PR gets `/tmp/dimos/prs/<number>/` (`$DIMOS_PR_DIR`): a checkout of its head, the last output,
+still run. Each PR gets `~/.local/share/dimos/prs/<number>/` (`$DIMOS_PR_DIR`): the last output,
 blueprint graphs, flags marked addressed, and its exception list with the reviewer's verdict
-(`--exception-review pass|fail`).
+(`--exception-review pass|fail`). Its head and base checkouts go in `/tmp/dimos/checkouts/<number>/` (`$DIMOS_PR_CHECKOUTS`).
 
 Checkers live in the team's dimstack repo, `verifiers/jeff-hykin/pr_check/`, one file each, so anyone can add one; dtk clones
 dimstack into its cache the first time (it's private: `gh auth login`). dtk's config,

@@ -10,7 +10,7 @@ export default new Command()
     .name("pr_check")
     .description(
         "Agentless checks on a PR (CI, greptile, core edits, modules, blueprints, tests' timing, constants, dead code, ...),\n" +
-            "as JSON. Per-PR records live in /tmp/dimos/prs/<number>/ ($DIMOS_PR_DIR).",
+            "as JSON. Per-PR records live in ~/.local/share/dimos/prs/<number>/ ($DIMOS_PR_DIR).",
     )
     .arguments("[pr:string]")
     .option("--only <sections:string>", `Print only these output sections, comma separated: ${sections.join(", ")}`)

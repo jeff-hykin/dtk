@@ -38,11 +38,17 @@ export function parsePrRef(ref) {
     throw new Error(`not a PR url or number: ${ref}`)
 }
 
-/** Where everything about one PR is kept between runs: `$DIMOS_PR_DIR` or /tmp/dimos/prs, then the number. */
-export function prDirOf({ owner, repo, number }) {
-    const root = Deno.env.get("DIMOS_PR_DIR") ?? "/tmp/dimos/prs"
-    const isDimos = owner.toLowerCase() === "dimensionalos" && repo === "dimos"
-    return `${root}/${isDimos ? number : `${owner}_${repo}_${number}`}`
+const prKeyOf = ({ owner, repo, number }) => owner.toLowerCase() === "dimensionalos" && repo === "dimos" ? `${number}` : `${owner}_${repo}_${number}`
+
+/** Where one PR's records (exception list, addressed flags, output) are kept between runs: `$DIMOS_PR_DIR` or ~/.local/share/dimos/prs, then the number. Not /tmp: macOS deletes files there after 3 unread days. */
+export function prDirOf(id) {
+    const root = Deno.env.get("DIMOS_PR_DIR") ?? `${Deno.env.get("HOME")}/.local/share/dimos/prs`
+    return `${root}/${prKeyOf(id)}`
+}
+
+/** Where one PR's head/base checkouts go: /tmp, since they're big and rebuilt on demand. */
+export function prCheckoutDirOf(id) {
+    return `${Deno.env.get("DIMOS_PR_CHECKOUTS") ?? "/tmp/dimos/checkouts"}/${prKeyOf(id)}`
 }
 
 /** Unified diff (-U0) → per file: status, paths, added lines by head line number, removed line count, hunks. */
@@ -99,12 +105,14 @@ const prFields = [
     "baseRefName", "labels", "statusCheckRollup", "body", "author", "reviewDecision",
 ].join(",")
 
-/** Loads the PR: metadata from GitHub, head checked out at <prDir>/head (a detached worktree of a local clone), and the diff. */
+/** Loads the PR: metadata from GitHub, head checked out at <checkouts>/head (a detached worktree of a local clone), and the diff. */
 export async function loadPr(ref, { repoPath = null } = {}) {
     const id = parsePrRef(ref)
     const slug = `${id.owner}/${id.repo}`
     const dir = prDirOf(id)
+    const checkouts = prCheckoutDirOf(id)
     Deno.mkdirSync(dir, { recursive: true })
+    Deno.mkdirSync(checkouts, { recursive: true })
     const meta = await gh(["pr", "view", String(id.number), "-R", slug, "--json", prFields])
     // a merged or closed PR needs nothing: don't spend a fetch, a checkout or any checks on it
     if (meta.state !== "OPEN" && !Deno.env.get("DTK_PR_CHECK_CLOSED")) {
@@ -128,7 +136,7 @@ export async function loadPr(ref, { repoPath = null } = {}) {
     if (!base) {
         throw new Error(`no common history between the PR head and ${meta.baseRefName} in ${clone}`)
     }
-    const worktree = `${dir}/head`
+    const worktree = `${checkouts}/head`
     let checkedOut = null
     try {
         checkedOut = (await $`git -C ${worktree} rev-parse HEAD`.quiet().text()).trim()
@@ -186,7 +194,7 @@ export async function loadPr(ref, { repoPath = null } = {}) {
         },
         /** a checkout of the base commit (made on first use), to tell what the PR changed from what was already there */
         async baseWorktree() {
-            const path = `${dir}/base`
+            const path = `${checkouts}/base`
             const current = await $`git -C ${path} rev-parse HEAD`.quiet().text().catch(() => null)
             if (current?.trim() === base) {
                 return path
