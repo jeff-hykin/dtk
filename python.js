@@ -49,13 +49,30 @@ export function findProjectFrom(startPath) {
 // called dimos.
 // `moduleRelativePath` can be a list: any one of them present is enough (dimos renamed
 // memory2 to memory, and a tool that imports either should run on both kinds of clone).
+// a dimos checkout keeps its modules at the root (dimos/...) or, split into packages, under packages/<name>/python
+function moduleRoots(root) {
+    const roots = [root]
+    try {
+        for (const entry of Deno.readDirSync(`${root}/packages`)) {
+            if (entry.isDirectory) {
+                roots.push(`${root}/packages/${entry.name}/python`)
+            }
+        }
+    } catch (error) {
+        // no packages folder: the modules are at the root
+    }
+    return roots
+}
+
 function hasAnyOf(root, moduleRelativePath) {
-    for (const each of [moduleRelativePath].flat()) {
-        try {
-            Deno.statSync(`${root}/${each}`)
-            return true
-        } catch (error) {
-            continue
+    for (const base of moduleRoots(root)) {
+        for (const each of [moduleRelativePath].flat()) {
+            try {
+                Deno.statSync(`${base}/${each}`)
+                return true
+            } catch (error) {
+                continue
+            }
         }
     }
     return false
