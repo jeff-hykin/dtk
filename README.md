@@ -35,6 +35,7 @@ Everything after the tool name is handed to the tool untouched.
 | --- | --- |
 | `db_summary` | Per-stream counts, rates, gaps and the tf frame tree of a memory2 `.db` or an `.mcap` |
 | `urdf_edit` | View and edit URDF frames in the browser |
+| `r2s` | Run a recording2sim script (recording -> USD sim scene): `dtk r2s <group>/<script> [args]`, `dtk r2s --list` (needs a dimos checkout with sim2 and pxr, trimesh, mujoco in its .venv) |
 | `urdf_to_usd` | Turn URDFs/xacros (or a dimos RobotModel call) into dimos skeleton USDs, every mesh once in a shared `meshes.usdc` (needs a dimos checkout) |
 | `heatmap` | Top-down render of a recording: the finished global_map by default (or a scan stream placed through tf), with the trajectory over it |
 | `to_video` | Turn an image stream in a memory2 recording into an mp4 |

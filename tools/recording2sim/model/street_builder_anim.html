@@ -1,0 +1,251 @@
+<title>Street Builder in Action</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+    --ground: #e9e7e1; --panel: #f6f5f1; --ink: #23262a; --muted: #6b6f74; --line: #d2cec4; --sky: #dfe3e6;
+    --asphalt: #3a3f45; --gutter: #5b6067; --curb: #f2efe8; --slab: #b9b4a8; --joint: #8f897c;
+    --lot-asphalt: #4a4f55; --lot-slab: #c9c4b8; --lot-concrete: #aaa596; --lot-curb: #e6e2d8;
+    --axis: #d9821f; --node: #b5541b; --laying: #f0a73a; --detail: #6f8f5a;
+    color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --ground: #17191c; --panel: #1f2226; --ink: #e8e6e1; --muted: #9a9ea3; --line: #33373c; --sky: #1c2024;
+        --asphalt: #4b5158; --gutter: #626870; --curb: #e9e5dc; --slab: #8f8a7f; --joint: #6a655b;
+        --lot-asphalt: #3a3f45; --lot-slab: #77736a; --lot-concrete: #6a665c; --lot-curb: #a9a598;
+        --axis: #f0a040; --node: #f28c4b; --laying: #ffc061; --detail: #8fb377;
+        color-scheme: dark;
+    }
+}
+:root[data-theme="dark"] {
+    --ground: #17191c; --panel: #1f2226; --ink: #e8e6e1; --muted: #9a9ea3; --line: #33373c; --sky: #1c2024;
+    --asphalt: #4b5158; --gutter: #626870; --curb: #e9e5dc; --slab: #8f8a7f; --joint: #6a655b;
+    --lot-asphalt: #3a3f45; --lot-slab: #77736a; --lot-concrete: #6a665c; --lot-curb: #a9a598;
+    --axis: #f0a040; --node: #f28c4b; --laying: #ffc061; --detail: #8fb377;
+    color-scheme: dark;
+}
+body { background: var(--ground); color: var(--ink); font: 15px/1.5 "IBM Plex Sans", system-ui, sans-serif; padding-inline: 16px; padding-block: 20px 32px; }
+main { max-width: 1100px; margin: 0 auto; display: grid; gap: 14px; }
+h1 { font-size: 1.5rem; margin: 0; text-wrap: balance; }
+.sub { color: var(--muted); margin: 0; max-width: 72ch; }
+.stage { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.85rem; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; min-height: 2.6em; }
+.stage b { color: var(--axis); font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; font-size: 0.75rem; }
+.view { background: var(--sky); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 9; max-width: 100%; }
+.view canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+button { font: inherit; font-weight: 600; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 6px 14px; cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--axis); outline-offset: 2px; }
+input[type=range] { flex: 1 1 240px; accent-color: var(--axis); }
+select { font: inherit; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; }
+label { color: var(--muted); font-size: 0.85rem; display: inline-flex; gap: 6px; align-items: center; }
+.clock { font-family: "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; color: var(--muted); min-width: 7ch; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 0.85rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 10px; border-radius: 2px; display: inline-block; border: 1px solid var(--line); }
+.stats { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+</style>
+<main>
+    <h1>Street builder, laying the aic_loop1 streets</h1>
+    <p class="sub">The real builder run on the live scene, played back in 3D. It starts at one junction, grows each street out of it, and drops the next junction in where a street reaches it, so everything stays connected. Heights are the real ones (curbs, slope). Drag to orbit, scroll to zoom.</p>
+    <div class="stage"><b id="stageN"></b><span id="stageText"></span></div>
+    <div class="view" id="view"></div>
+    <div class="controls">
+        <button id="play" type="button">Pause</button>
+        <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Playback position">
+        <span class="clock" id="clock">0.0 s</span>
+        <select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <label for="exag">Height ×<select id="exag"><option value="1">1</option><option value="3" selected>3</option><option value="6">6</option></select></label>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="stats" id="stats"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const D = /*DATA*/null
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+const LOOKS = { asphalt: "--asphalt", gutter: "--gutter", curb: "--curb", slab: "--slab", joint: "--joint", lot_asphalt: "--lot-asphalt", lot_slab: "--lot-slab", lot_concrete: "--lot-concrete", lot_curb: "--lot-curb", well: "--detail", cover: "--joint" }
+const LEGEND = [["Road", "--asphalt"], ["Gutter", "--gutter"], ["Curb", "--curb"], ["Sidewalk", "--slab"], ["Being laid", "--laying"], ["Street axis", "--axis"], ["Leftover fill", "--lot-asphalt"]]
+const KIND = { strip: 0, join: 1, lot: 2, detail: 3 }
+const [EX, EY, EZ] = D.extent.map(v => v / 100)
+const cx = EX / 2, cy = EY / 2, cz = EZ / 2
+// scene metres: x east, y up, z south (three.js is y-up)
+const P = (x, y, z) => [x / 100 - cx, z / 100 - cz, -(y / 100 - cy)]
+
+const view = document.getElementById("view")
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+view.appendChild(renderer.domElement)
+const scene = new THREE.Scene()
+const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.5, 4000)
+const span = Math.max(EX, EY)
+camera.position.set(-span * 0.35, span * 0.5, span * 0.55)
+const controls = new THREE.OrbitControls(camera, renderer.domElement)
+controls.target.set(0, 0, 0)
+controls.enableDamping = true
+controls.autoRotate = true
+controls.autoRotateSpeed = 0.4
+controls.maxPolarAngle = Math.PI * 0.48
+
+// every face as fan triangles in one buffer, each vertex carrying its face's appear time, kind, look and anchor
+const pos = [], nrm = [], appear = [], kind = [], look = [], anchor = []
+const lookNames = Object.keys(LOOKS)
+for (const [t, k, lk, pts, anc] of D.faces) {
+    const v = []
+    for (let i = 0; i < pts.length; i += 3) { v.push(P(pts[i], pts[i + 1], pts[i + 2])) }
+    const a = anc ? P(anc[0], anc[1], anc[2]) : v[0]
+    for (let i = 1; i + 1 < v.length; i++) {
+        const tri = [v[0], v[i], v[i + 1]]
+        const e1 = tri[1].map((x, j) => x - tri[0][j]), e2 = tri[2].map((x, j) => x - tri[0][j])
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
+        const l = Math.hypot(...n) || 1
+        n = n.map(x => x / l)
+        if (n[1] < 0) { n = n.map(x => -x) }
+        for (const p of tri) {
+            pos.push(...p); nrm.push(...n); appear.push(t); kind.push(KIND[k] ?? 3)
+            look.push(Math.max(0, lookNames.indexOf(lk))); anchor.push(...a)
+        }
+    }
+}
+const geom = new THREE.BufferGeometry()
+geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3))
+geom.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3))
+geom.setAttribute("appear", new THREE.Float32BufferAttribute(appear, 1))
+geom.setAttribute("kind", new THREE.Float32BufferAttribute(kind, 1))
+geom.setAttribute("look", new THREE.Float32BufferAttribute(look, 1))
+geom.setAttribute("anchor", new THREE.Float32BufferAttribute(anchor, 3))
+const uniforms = {
+    uTime: { value: 0 }, uLotT: { value: D.stages[4].t }, uTotal: { value: D.total }, uExag: { value: 3 },
+    uLaying: { value: new THREE.Color() }, uPalette: { value: lookNames.map(() => new THREE.Color()) },
+}
+const material = new THREE.ShaderMaterial({
+    uniforms, side: THREE.DoubleSide,
+    vertexShader: `
+        attribute float appear; attribute float kind; attribute float look; attribute vec3 anchor;
+        uniform float uTime, uLotT, uTotal, uExag; uniform vec3 uLaying; uniform vec3 uPalette[${lookNames.length}];
+        varying vec3 vColor; varying vec3 vNormal; varying float vHide;
+        float ease(float x) { x = clamp(x, 0.0, 1.0); return 1.0 - pow(1.0 - x, 3.0); }
+        void main() {
+            float age = uTime - appear;
+            vHide = age < 0.0 ? 1.0 : 0.0;
+            vec3 p = position;
+            vec3 a = anchor;
+            p.y *= uExag; a.y *= uExag;
+            if (kind < 0.5) {
+                p.y += (1.0 - ease(age / 0.45)) * 6.0;              // a strip drops onto the street
+            } else if (kind < 1.5) {
+                p = a + (p - a) * (0.3 + 0.7 * ease(age / 0.6));    // a junction piece settles around its node
+                p.y += (1.0 - ease(age / 0.6)) * 6.0;
+            } else if (kind < 2.5) {
+                p.y -= (1.0 - ease(age / (uTotal - uLotT))) * 3.0;  // leftover fill rises into place
+            } else {
+                p.y += (1.0 - ease(age / 0.4)) * 2.0;
+            }
+            vColor = (age < 0.45 && kind < 1.5) ? uLaying : uPalette[int(look + 0.5)];
+            vNormal = normal;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }`,
+    fragmentShader: `
+        varying vec3 vColor; varying vec3 vNormal; varying float vHide;
+        void main() {
+            if (vHide > 0.5) { discard; }
+            float l = 0.55 + 0.45 * max(dot(normalize(vNormal), normalize(vec3(-0.4, 1.0, 0.3))), 0.0);
+            gl_FragColor = vec4(vColor * l, 1.0);
+        }`,
+})
+scene.add(new THREE.Mesh(geom, material))
+
+// street axes (stretching) and junction nodes, shown until everything is laid
+const axisMat = new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 3, gapSize: 2 })
+const axes = D.axes.map((a, i) => {
+    const pts = []
+    for (let j = 0; j < a.xyz.length; j += 3) { pts.push(new THREE.Vector3(...P(a.xyz[j], a.xyz[j + 1], a.xyz[j + 2]))) }
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), axisMat)
+    line.computeLineDistances()
+    scene.add(line)
+    return { line, n: pts.length, i, y: pts.map(p => p.y) }
+})
+const nodeMat = new THREE.MeshBasicMaterial({ color: 0xffffff })
+const nodes = D.nodes.map(n => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 0.6, 24), nodeMat)
+    m.position.set(...P(n.xyz[0], n.xyz[1], n.xyz[2]))
+    m.userData.y = m.position.y
+    scene.add(m)
+    return m
+})
+
+function readColors() {
+    lookNames.forEach((k, i) => uniforms.uPalette.value[i].set(css(LOOKS[k]) || "#888"))
+    uniforms.uLaying.value.set(css("--laying"))
+    axisMat.color.set(css("--axis"))
+    nodeMat.color.set(css("--node"))
+    scene.background = new THREE.Color(css("--sky"))
+}
+readColors()
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", readColors)
+new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+
+function resize() {
+    const w = view.clientWidth, h = view.clientHeight
+    renderer.setSize(w, h, false)
+    camera.aspect = w / h
+    camera.updateProjectionMatrix()
+}
+new ResizeObserver(resize).observe(view)
+resize()
+
+const total = D.total
+const ease = x => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3)
+let t = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches, last = null
+const at = location.hash.match(/^#t(\d+)$/)
+if (!playing || location.hash === "#end" || at) {
+    t = at ? Math.min(Number(at[1]), total) : total
+    playing = false
+    controls.autoRotate = false
+}
+
+function update() {
+    const exag = Number(document.getElementById("exag").value)
+    uniforms.uTime.value = t
+    uniforms.uExag.value = exag
+    const netEnd = D.stages[1].t, built = D.stages[2].t
+    axes.forEach(a => {
+        const p = ease((t - netEnd * 0.15 - (a.i / axes.length) * netEnd * 0.6) / (netEnd * 0.35))
+        a.line.geometry.setDrawRange(0, p <= 0 ? 0 : Math.max(2, Math.round(a.n * p)))
+        a.line.scale.y = exag
+        a.line.visible = t < built + 1
+    })
+    nodes.forEach((m, i) => {
+        const s = Math.max(0.001, ease((t - i * 0.15) / 0.5))
+        m.scale.set(s, 1, s)
+        m.position.y = m.userData.y * exag
+        m.visible = t < built + 1
+    })
+    const k = D.stages.reduce((acc, s, i) => (t >= s.t ? i : acc), 0)
+    document.getElementById("stageN").textContent = `Stage ${k + 1} of ${D.stages.length}`
+    document.getElementById("stageText").textContent = D.stages[k].label
+    document.getElementById("clock").textContent = `${t.toFixed(1)} s`
+    document.getElementById("scrub").value = Math.round((t / total) * 1000)
+}
+
+function frame(now) {
+    if (last !== null && playing) {
+        t += ((now - last) / 1000) * Number(document.getElementById("speed").value)
+        if (t > total + 2) { t = 0 }
+    }
+    last = now
+    update()
+    controls.update()
+    renderer.render(scene, camera)
+    requestAnimationFrame(frame)
+}
+const playBtn = document.getElementById("play")
+playBtn.textContent = playing ? "Pause" : "Play"
+playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; controls.autoRotate = playing })
+document.getElementById("scrub").addEventListener("input", e => { t = (e.target.value / 1000) * total })
+document.getElementById("legend").innerHTML = LEGEND.map(([n, v]) => `<span><i style="background:var(${v})"></i>${n}</span>`).join("")
+const s = D.stats
+document.getElementById("stats").textContent = `${s.streets} streets · ${s.nodes} junctions · ${s.segments} segments · ${s.faces.toLocaleString()} faces · ${s.triangles.toLocaleString()} triangles (low detail level)`
+requestAnimationFrame(frame)
+</script>

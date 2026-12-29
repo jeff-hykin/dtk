@@ -341,6 +341,7 @@ export async function runTool(tool, args) {
             args,
             startPaths,
             needsDimosModule: tool.needsDimosModule ?? null,
+            needsVenvPackages: tool.needsVenvPackages ?? [],
             withPackages: tool.withPackages ?? [],
             stdlibOnly: tool.stdlibOnly ?? false,
             verbose: Deno.env.get("DTK_VERBOSE") === "1",

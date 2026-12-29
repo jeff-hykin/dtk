@@ -78,7 +78,52 @@ function hasAnyOf(root, moduleRelativePath) {
     return false
 }
 
-export function findDimosRepo(moduleRelativePath) {
+// `venvPackages` are import names that must already sit in the checkout's .venv
+// (pxr, mujoco, ...): a tool that needs them can't get them from `uv --with`
+// without pulling gigabytes, so it is sent to a checkout that has them.
+function venvHasAll(root, venvPackages) {
+    if (venvPackages.length === 0) {
+        return true
+    }
+    let sitePackages = []
+    try {
+        sitePackages = [...Deno.readDirSync(`${root}/.venv/lib`)]
+            .filter((each) => each.name.startsWith("python"))
+            .map((each) => `${root}/.venv/lib/${each.name}/site-packages`)
+    } catch (error) {
+        return false
+    }
+    return sitePackages.some((site) =>
+        venvPackages.every((name) => {
+            try {
+                Deno.statSync(`${site}/${name}`)
+                return true
+            } catch (error) {
+                return false
+            }
+        })
+    )
+}
+
+// ~/repos/dimos_wt/*, newest .venv first: worktrees are where the less common environments live
+function dimosWorktrees(home) {
+    const base = `${home}/repos/dimos_wt`
+    const found = []
+    try {
+        for (const each of Deno.readDirSync(base)) {
+            try {
+                found.push({ path: `${base}/${each.name}`, mtime: Deno.statSync(`${base}/${each.name}/.venv`).mtime?.getTime() ?? 0 })
+            } catch (error) {
+                continue
+            }
+        }
+    } catch (error) {
+        return []
+    }
+    return found.sort((a, b) => b.mtime - a.mtime).map((each) => each.path)
+}
+
+export function findDimosRepo(moduleRelativePath, venvPackages = []) {
     const home = Deno.env.get("HOME") ?? ""
     // the clone you're standing in, then the usual places
     const enclosing = []
@@ -95,9 +140,11 @@ export function findDimosRepo(moduleRelativePath) {
         `${home}/repos/dimos5`,
         `${home}/repos/dimos6`,
         `${home}/dimos`,
+        // only reached when a tool needs a venv package the usual clones lack
+        ...(venvPackages.length > 0 ? dimosWorktrees(home) : []),
     ].filter((each) => each)
     for (const candidate of candidates) {
-        if (hasAnyOf(candidate, moduleRelativePath)) {
+        if (hasAnyOf(candidate, moduleRelativePath) && venvHasAll(candidate, venvPackages)) {
             return candidate
         }
     }
@@ -107,26 +154,27 @@ export function findDimosRepo(moduleRelativePath) {
 // `startPaths` are tried in order: the file being worked on first, then the
 // working directory, so `dtk graph some/repo/blueprint.py` uses that repo's
 // environment whatever directory it was typed from.
-export function resolveProject({ startPaths = [], needsDimosModule = null } = {}) {
+export function resolveProject({ startPaths = [], needsDimosModule = null, needsVenvPackages = [] } = {}) {
     for (const startPath of [...startPaths, Deno.cwd()]) {
         const found = findProjectFrom(startPath)
         if (found !== null) {
             if (needsDimosModule === null) {
                 return { root: found, why: "walked up from " + startPath }
             }
-            if (hasAnyOf(found, needsDimosModule)) {
+            if (hasAnyOf(found, needsDimosModule) && venvHasAll(found, needsVenvPackages)) {
                 return { root: found, why: "walked up from " + startPath }
             }
             // otherwise: the right kind of project, but not one that has what is needed
         }
     }
     if (needsDimosModule !== null) {
-        const repo = findDimosRepo(needsDimosModule)
+        const repo = findDimosRepo(needsDimosModule, needsVenvPackages)
         if (repo !== null) {
             return { root: repo, why: `has ${needsDimosModule}` }
         }
+        const venvNote = needsVenvPackages.length > 0 ? ` with ${needsVenvPackages.join(", ")} in its .venv` : ""
         throw new DtkError(
-            `dtk: found no python project containing ${needsDimosModule}.\n` +
+            `dtk: found no python project containing ${needsDimosModule}${venvNote}.\n` +
             `     Run this from inside a dimos checkout, or set DIMOS_REPO to one.`,
         )
     }
@@ -155,6 +203,7 @@ export async function runPython({
     args = [],
     startPaths = [],
     needsDimosModule = null,
+    needsVenvPackages = [],
     withPackages = [],
     module = null,
     verbose = false,
@@ -168,7 +217,7 @@ export async function runPython({
         )
     }
     // a script that imports only the standard library needs no project environment (syncing one is gigabytes)
-    const { root, why } = stdlibOnly ? { root: null, why: "standard library only" } : resolveProject({ startPaths, needsDimosModule })
+    const { root, why } = stdlibOnly ? { root: null, why: "standard library only" } : resolveProject({ startPaths, needsDimosModule, needsVenvPackages })
     if (verbose) {
         console.error(`dtk: python project ${root ?? "(none)"} — ${why}`)
     }

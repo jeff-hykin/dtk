@@ -1,0 +1,210 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<style>
+:root {
+    --bg: #eef0ee; --surface: #e3e7e4; --ink: #1b211f; --muted: #5a6662; --line: #c8cfcb;
+    --accent: #c77d12; --on-accent: #fff8ee; --sky: #c9d2d6;
+    --vfs-ink: var(--ink); --vfs-muted: var(--muted); --vfs-line: var(--line); --vfs-accent: var(--accent); --vfs-on-accent: var(--on-accent);
+    --vfs-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --bg: #121614; --surface: #1a201d; --ink: #e4eae7; --muted: #93a09b; --line: #2c3431;
+        --accent: #f0a33a; --on-accent: #1a1206; --sky: #0d1113; color-scheme: dark;
+    }
+}
+:root[data-theme="dark"] {
+    --bg: #121614; --surface: #1a201d; --ink: #e4eae7; --muted: #93a09b; --line: #2c3431;
+    --accent: #f0a33a; --on-accent: #1a1206; --sky: #0d1113; color-scheme: dark;
+}
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; padding-inline: 16px; padding-block: 0 48px; }
+.wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 20px; }
+header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 12px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 2px; }
+h1 { margin: 0; font: 600 28px/1.05 "Barlow Condensed", "Arial Narrow", sans-serif; letter-spacing: .01em; text-transform: uppercase; text-wrap: balance; }
+#status { margin: 0; font: 500 13px/1.4 var(--vfs-mono); color: var(--ink); }
+#status::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 8px; vertical-align: 1px; }
+.stage { position: relative; height: min(62vh, 640px); min-height: 320px; border-radius: 6px; overflow: hidden; background: var(--sky); border: 1px solid var(--line); }
+#view { width: 100%; height: 100%; display: block; touch-action: none; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { font: 500 13px/1 var(--vfs-mono); padding: 9px 14px; border: 0; background: var(--surface); color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.facts { font: 400 12px/1.4 var(--vfs-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.hint { font-size: 13px; color: var(--muted); }
+#loading { position: absolute; left: 12px; bottom: 12px; font: 500 12px/1 var(--vfs-mono); background: var(--bg); color: var(--ink); padding: 6px 9px; border-radius: 4px; border: 1px solid var(--line); }
+h2 { margin: 12px 0 0; font: 600 22px/1.1 "Barlow Condensed", "Arial Narrow", sans-serif; text-transform: uppercase; letter-spacing: .01em; }
+.lede { margin: 0; max-width: 68ch; color: var(--muted); }
+</style>
+
+<div class="wrap">
+    <header>
+        <h1>__TITLE__</h1>
+        <p id="status">__STATUS__</p>
+    </header>
+
+    <section class="bar" aria-label="What the 3D view shows">
+        <div class="seg" role="group" aria-label="Show">
+            <button id="show-models" aria-pressed="true">Models</button>
+            <button id="show-voxels" aria-pressed="false">Voxels</button>
+            <button id="show-both" aria-pressed="false">Both</button>
+        </div>
+        <span class="facts" id="facts"></span>
+    </section>
+    <div class="stage">
+        <canvas id="view"></canvas>
+        <div id="loading">Loading scene&hellip;</div>
+    </div>
+    <p class="hint">Drag to orbit, right-drag or two fingers to pan, scroll or pinch to zoom; WASD and Q/E fly (Shift for speed). Voxels are the recording's own lidar map, colored by the camera: the models should sit where they are.</p>
+
+    <h2>Real vs sim, per viewframe</h2>
+    <p class="lede">Each frame is a keyframe from the walk. Left of the divider is the camera photo; right is the sim's camera at the same pose and lens (switch to the voxel render to see the recording itself). Drag across the image to compare.</p>
+    <div id="sliders"></div>
+</div>
+
+<script src="viewframe_sliders.js"></script>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script>
+const DATA = __DATA__
+const COUNTS = __COUNTS__
+mountViewframeSliders(document.getElementById("sliders"), DATA)
+</script>
+<script type="module">
+import * as THREE from "three"
+import { OrbitControls } from "three/addons/controls/OrbitControls.js"
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js"
+
+const canvas = document.getElementById("view")
+const loadingEl = document.getElementById("loading")
+const factsEl = document.getElementById("facts")
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+renderer.outputColorSpace = THREE.SRGBColorSpace
+const scene = new THREE.Scene()
+const sky = () => getComputedStyle(document.documentElement).getPropertyValue("--sky").trim() || "#c9d2d6"
+scene.background = new THREE.Color(sky())
+const camera = new THREE.PerspectiveCamera(55, 1, 0.2, 3000)
+scene.add(new THREE.HemisphereLight(0xf4f6ff, 0x6b6458, 1.6))
+const sun = new THREE.DirectionalLight(0xffffff, 1.2)
+sun.position.set(0.4, 1, 0.3)
+scene.add(sun)
+const controls = new OrbitControls(camera, canvas)
+controls.enableDamping = true
+controls.maxPolarAngle = Math.PI * 0.495
+window.viewer = { THREE, camera, controls }  // for checking a view from a script
+
+function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight
+    renderer.setSize(w, h, false)
+    camera.aspect = w / h
+    camera.updateProjectionMatrix()
+}
+new ResizeObserver(resize).observe(canvas)
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { scene.background = new THREE.Color(sky()) })
+new MutationObserver(() => { scene.background = new THREE.Color(sky()) }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+
+let models = null, voxels = null, voxelsLoading = null
+const facts = { triangles: 0 }
+function showFacts() {
+    const parts = [`${COUNTS.facades} facades`, `${COUNTS.objects} objects`]
+    if (facts.triangles) { parts.push(`${Math.round(facts.triangles).toLocaleString()} triangles`) }
+    parts.push(`${COUNTS.voxels.toLocaleString()} voxels`)
+    factsEl.textContent = parts.join(" \u00b7 ")
+}
+showFacts()
+
+// the scene is scene.gltf plus its binary chunks (scene_<k>.wasm): count files for the progress line
+const manager = new THREE.LoadingManager()
+manager.onProgress = (url, loaded, total) => { loadingEl.textContent = `Loading scene\u2026 ${loaded} of ${total} files` }
+new GLTFLoader(manager).load("scene.gltf", (gltf) => {
+    gltf.scene.traverse((o) => {
+        if (o.isMesh) {
+            facts.triangles += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3
+            o.material.side = THREE.DoubleSide
+        }
+    })
+    models = gltf.scene
+    scene.add(models)
+    const box = new THREE.Box3().setFromObject(models)
+    const center = box.getCenter(new THREE.Vector3())
+    const size = box.getSize(new THREE.Vector3())
+    const span = Math.max(size.x, size.z)
+    controls.target.set(center.x, box.min.y + 2, center.z)
+    camera.position.set(center.x + span * 0.2, box.min.y + span * 0.45, center.z + span * 0.45)
+    controls.update()
+    loadingEl.hidden = true
+    showFacts()
+}, undefined, (err) => { loadingEl.textContent = "The scene did not load: " + err.message })
+
+async function loadVoxels() {
+    if (voxels || voxelsLoading) { return voxelsLoading }
+    loadingEl.hidden = false
+    loadingEl.textContent = "Loading voxels\u2026"
+    voxelsLoading = fetch("voxels.wasm").then((r) => r.arrayBuffer()).then((buf) => {
+        const n = new Uint32Array(buf, 0, 1)[0]
+        const q = new Int16Array(buf, 4, n * 3)
+        const c = new Uint8Array(buf, 4 + n * 6, n * 3)
+        const pos = new Float32Array(n * 3)
+        for (let i = 0; i < n * 3; i++) { pos[i] = q[i] * 0.02 }
+        const geom = new THREE.BufferGeometry()
+        geom.setAttribute("position", new THREE.BufferAttribute(pos, 3))
+        geom.setAttribute("color", new THREE.BufferAttribute(c, 3, true))
+        // three.js draws an attenuated point size * (canvas height / 2) / depth px: divide by tan(fov / 2) so each
+        // point is as wide as its voxel in the world (a little more, so a surface closes), not 0.5x of it
+        const worldSize = (COUNTS.voxel_m || 0.1) * 1.25 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+        voxels = new THREE.Points(geom, new THREE.PointsMaterial({ size: worldSize, vertexColors: true, sizeAttenuation: true }))
+        scene.add(voxels)
+        loadingEl.hidden = true
+    }).catch((err) => { loadingEl.textContent = "The voxels did not load: " + err.message })
+    return voxelsLoading
+}
+
+const buttons = { models: document.getElementById("show-models"), voxels: document.getElementById("show-voxels"), both: document.getElementById("show-both") }
+async function show(mode) {
+    for (const [k, b] of Object.entries(buttons)) { b.setAttribute("aria-pressed", String(k === mode)) }
+    if (mode !== "models") { await loadVoxels() }
+    if (models) { models.visible = mode !== "voxels" }
+    if (voxels) { voxels.visible = mode !== "models" }
+}
+for (const [k, b] of Object.entries(buttons)) { b.addEventListener("click", () => show(k)) }
+
+const keys = new Set()
+window.addEventListener("keydown", (e) => { if (!["INPUT", "TEXTAREA"].includes(e.target.tagName)) { keys.add(e.code) } })
+window.addEventListener("keyup", (e) => { keys.delete(e.code) })
+window.addEventListener("blur", () => { keys.clear() })
+const clock = new THREE.Clock()
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), move = new THREE.Vector3()
+renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 0.1)
+    move.set(0, 0, 0)
+    camera.getWorldDirection(fwd)
+    fwd.y = 0
+    fwd.normalize()
+    right.crossVectors(fwd, camera.up).normalize()
+    if (keys.has("KeyW")) { move.add(fwd) }
+    if (keys.has("KeyS")) { move.sub(fwd) }
+    if (keys.has("KeyD")) { move.add(right) }
+    if (keys.has("KeyA")) { move.sub(right) }
+    if (keys.has("KeyE")) { move.y += 1 }
+    if (keys.has("KeyQ")) { move.y -= 1 }
+    if (move.lengthSq() > 0) {
+        const dist = camera.position.distanceTo(controls.target)
+        const speed = Math.max(6, dist * 0.8) * (keys.has("ShiftLeft") || keys.has("ShiftRight") ? 3 : 1)
+        move.normalize().multiplyScalar(speed * dt)
+        camera.position.add(move)
+        controls.target.add(move)
+    }
+    controls.update()
+    renderer.render(scene, camera)
+})
+</script>

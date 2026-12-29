@@ -12,6 +12,8 @@
 // `formats` says which recording formats the tool accepts, and is what `dtk data`
 // checks before handing a file over.
 
+import recording2simFiles from "./tools/recording2sim/files.json" with { type: "json" }
+
 const denoRecordingPermissions = [
     "--allow-read",
     "--allow-write",
@@ -196,6 +198,18 @@ export const tools = [
         extraFiles: ["tools/image_recode/lz4_frame.js"],
         formats: ["db"],
         permissions: [...denoRecordingPermissions, "--allow-run"],
+    },
+    {
+        name: "r2s",
+        kind: "python",
+        description:
+            "Run a recording2sim script (recording -> USD sim scene): `dtk r2s <group>/<script> [args]`, `dtk r2s --list` (needs a dimos checkout whose .venv has pxr, trimesh and mujoco)",
+        entry: "tools/recording2sim/r2s.py",
+        // every script and the files they read; `python3 tools/recording2sim/r2s.py --manifest > tools/recording2sim/files.json` after adding one
+        extraFiles: recording2simFiles,
+        // the scripts import dimos.packages.sim2 (traffic, camera, view_sensor)
+        needsDimosModule: "dimos/packages/sim2/traffic/map.py",
+        needsVenvPackages: ["pxr", "trimesh", "mujoco"],
     },
     {
         name: "urdf_to_usd",

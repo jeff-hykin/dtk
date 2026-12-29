@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Street Template Pieces</title>
+<style>
+:root{--bg:#f4f3ef;--fg:#1d1d1b;--mut:#6b6a64;--card:#ffffff;--line:#dddbd3}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#17171a;--fg:#ecebe6;--mut:#9a998f;--card:#222226;--line:#34343a}}
+:root[data-theme="dark"]{--bg:#17171a;--fg:#ecebe6;--mut:#9a998f;--card:#222226;--line:#34343a}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,system-ui,sans-serif}
+#c{position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:1}
+main{position:relative;z-index:2;max-width:1240px;margin:auto;padding:16px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 6px}
+p{margin:4px 0;color:var(--mut)}
+.bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.grid{display:grid;grid-template-columns:120px repeat(3,minmax(0,1fr));gap:8px}
+.hd{font-weight:600}
+.rowname{font-weight:600;align-self:center;font-size:13px}
+.cell{border:1px solid var(--line);border-radius:8px;position:relative;aspect-ratio:4/3}
+.cnt{position:absolute;left:6px;bottom:4px;font-size:11.5px;color:var(--mut);background:var(--card);padding:1px 5px;border-radius:4px;pointer-events:none}
+.bad{color:#c0392b;font-weight:600}
+.demos{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
+.ctl{display:flex;gap:8px;align-items:center;margin-top:6px}.ctl input{flex:1}
+.cap{min-height:3em;font-size:13px;color:var(--fg)}
+button{font:inherit;padding:3px 10px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+@media (max-width:700px){.grid{grid-template-columns:1fr}.hd{display:none}.rowname{margin-top:12px}}
+</style></head><body>
+<canvas id="c"></canvas>
+<main>
+<h1 id="t">Street template pieces</h1>
+<p id="intro">Every piece is made by the builder's own functions: a carriageway with its lines and independent side attachments (gutter, curb, parking, bike lane, shoulder), extruded along a path; junctions built from whatever their arms have; ends joined so no seam opens. Sidewalks are their own network (the sidewalk page). Levels differ in material, hardly in geometry: low is flat colour, medium a tiling colour texture with clean lines, high full PBR with worn lines. Drag a view to orbit; scroll to zoom.</p>
+<p id="src"></p>
+<p>"open inside" counts cracks or T-junctions in the ground mesh; 0 is right. The triangle counts cover the ground plus the paint and decals.</p>
+<div class="bar"><label><input type="checkbox" id="wire"> wireframe (welds and density)</label></div>
+<h2>Why the texture coordinates matter</h2>
+<p>The same piece three ways. Texture coordinates (UVs) say where each point of an image lands on the surface; ours run along the path, so the pattern follows the curve and continues across the weld.</p>
+<p id="cmpnote"></p>
+<div class="demos" id="cmp"></div>
+<h2>Close up: the same piece at each level</h2>
+<div class="grid" id="close"><div class="hd"></div><div class="hd">low</div><div class="hd">medium</div><div class="hd">high</div></div>
+<h2>Pieces</h2>
+<div class="grid" id="g"><div class="hd"></div><div class="hd">low</div><div class="hd">medium</div><div class="hd">high</div></div>
+<h2>How the builder lays them</h2>
+<p>Each clip is frames of the builder's own calls. Red dots: vertices two pieces share. Cyan: the drag path and its end handles. Orange dashes: a measured outline.</p>
+<div class="demos" id="demos"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const DATA=__DATA__;
+document.getElementById('src').textContent='Measured: '+DATA.summary+'.';
+if(DATA.title){document.title=DATA.title;document.getElementById('t').textContent=DATA.title;document.getElementById('intro').textContent=DATA.intro}
+const canvas=document.getElementById('c');
+const R=new THREE.WebGLRenderer({canvas,antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setScissorTest(true);R.outputEncoding=THREE.sRGBEncoding;
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const loader=new THREE.TextureLoader();const texCache={};
+function tex(key,srgb){if(!key)return null;const k=key+(srgb?'#s':'');if(texCache[k])return texCache[k];
+  const t=loader.load(DATA.uris[key]);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=8;if(srgb)t.encoding=THREE.sRGBEncoding;return texCache[k]=t}
+const OVER=l=>/^(paint|decal|warning)/.test(l);
+const ORDER={decal_stain:1,decal_tyre:2,decal_macro:3,warning:4,paint_white:5,paint_yellow:5};
+function material(level,look){
+  const lowm=DATA.mats.low[look]||{tint:[0.5,0.5,0.5]};
+  const m=(DATA.mats[level]||{})[look]||lowm;const tint=new THREE.Color(...(m.tint||lowm.tint));
+  const opt={color:tint,roughness:0.85,metalness:0,side:THREE.DoubleSide};
+  if(m.map){opt.map=tex(m.map,true);if(!m.detail&&!m.alpha)opt.color=new THREE.Color(1,1,1);if(m.alpha&&!m.luma_alpha)opt.color=tint}
+  if(m.normal)opt.normalMap=tex(m.normal,false);
+  if(m.roughness){opt.roughnessMap=tex(m.roughness,false);opt.roughness=1}
+  if(m.luma_alpha){opt.alphaMap=tex(m.map,false);opt.map=null;opt.color=tint}
+  if(OVER(look)){opt.transparent=true;opt.depthWrite=false;opt.polygonOffset=true;opt.polygonOffsetFactor=-1-(ORDER[look]||1);opt.polygonOffsetUnits=-4*(ORDER[look]||1);
+    if(!m.map&&!m.luma_alpha){opt.transparent=false;opt.depthWrite=true}}
+  const mat=new THREE.MeshStandardMaterial(opt);mat.userData.tile=m.tile||1;return mat;
+}
+const views=[];let wire=false;
+function build(v,d,level,refit){
+  const g=v.group;while(g.children.length){const o=g.children.pop();o.geometry&&o.geometry.dispose()}
+  const V=d.v,n=V.length/3;
+  if(refit||!v.center){const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
+    for(let i=0;i<n;i++)for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],V[3*i+k]);hi[k]=Math.max(hi[k],V[3*i+k])}
+    v.center=lo.map((x,k)=>(x+hi[k])/2);v.rad=Math.max(0.5,Math.hypot(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2])/2)}
+  const c=v.center;const P=i=>[V[3*i]-c[0],V[3*i+2]-c[2],-(V[3*i+1]-c[1])];
+  for(const [look,F] of Object.entries(d.f)){
+    const mat=material(level,look);const tile=mat.userData.tile;const UV=(d.uv||{})[look]||[];
+    const pos=new Float32Array(F.length*3),uv=new Float32Array(F.length*2);
+    for(let k=0;k<F.length;k++){const p=P(F[k]);pos.set(p,3*k);
+      if(UV.length){uv[2*k]=UV[2*k]/tile;uv[2*k+1]=UV[2*k+1]/tile}else{uv[2*k]=V[3*F[k]]/tile;uv[2*k+1]=V[3*F[k]+1]/tile}}
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.BufferAttribute(uv,2));geo.computeVertexNormals();
+    if(d.var&&d.var.length&&!OVER(look)&&mat.map){const col=new Float32Array(F.length*3);for(let k=0;k<F.length;k++){const t=d.var[F[k]];col.set([t,t,t],3*k)}geo.setAttribute('color',new THREE.BufferAttribute(col,3));mat.vertexColors=true}
+    const mesh=new THREE.Mesh(geo,mat);mesh.renderOrder=OVER(look)?(ORDER[look]||1):0;g.add(mesh);
+    if(!OVER(look)){const w=new THREE.LineSegments(new THREE.WireframeGeometry(geo),new THREE.LineBasicMaterial({color:0x1f5fff,transparent:true,opacity:0.55}));w.visible=wire;w.userData.wire=true;g.add(w)}
+  }
+  const pts=(arr,col,size)=>{if(!arr.length)return;const a=new Float32Array(arr.length*3);arr.forEach((p,i)=>a.set([p[0],p[1]+0.03,p[2]],3*i));
+    const pg=new THREE.BufferGeometry();pg.setAttribute('position',new THREE.BufferAttribute(a,3));g.add(new THREE.Points(pg,new THREE.PointsMaterial({color:col,size,sizeAttenuation:false,depthTest:false})))};
+  pts((d.shared||[]).map(P),0xe03131,6);
+  const H=d.handles||[];const hp=[];for(let i=0;i<H.length;i+=3)hp.push([H[i]-c[0],H[i+2]-c[2],-(H[i+1]-c[1])]);pts(hp,0x22d3ee,14);
+  for(const l of (d.lines||[])){const a=[];for(let i=0;i<l.xyz.length;i+=3)a.push(new THREE.Vector3(l.xyz[i]-c[0],l.xyz[i+2]-c[2],-(l.xyz[i+1]-c[1])));
+    const geo=new THREE.BufferGeometry().setFromPoints(a);const mat=l.dashed?new THREE.LineDashedMaterial({color:l.color,dashSize:0.6,gapSize:0.4,depthTest:false}):new THREE.LineBasicMaterial({color:l.color,depthTest:false});
+    const line=new THREE.Line(geo,mat);if(l.dashed)line.computeLineDistances();g.add(line)}
+  if(refit){
+    const r=v.rad*1.1,vf=THREE.MathUtils.degToRad(v.cam.fov)/2,hf=Math.atan(Math.tan(vf)*(4/3));
+    const dd=r/Math.sin(Math.min(vf,hf));const dir=new THREE.Vector3(0.62,0.55,0.56).normalize();
+    v.cam.position.copy(dir.multiplyScalar(dd));v.cam.near=dd/200;v.cam.far=dd*4;v.cam.updateProjectionMatrix();v.ctl.target.set(0,0,0);v.ctl.update()}
+}
+function makeView(cell,d,level){
+  const sc=new THREE.Scene();
+  sc.add(new THREE.HemisphereLight(0xdfe8ff,0x4a4438,0.75));const sun=new THREE.DirectionalLight(0xfff3e0,1.1);sun.position.set(6,10,3);sc.add(sun);
+  const cam=new THREE.PerspectiveCamera(40,4/3,0.01,800);const ctl=new THREE.OrbitControls(cam,cell);
+  const v={cell,sc,cam,ctl,group:new THREE.Group(),center:null,level};sc.add(v.group);build(v,d,level,true);views.push(v);return v;
+}
+function label(cell,d){const cnt=document.createElement('div');cnt.className='cnt';
+  cnt.innerHTML=d.tris+' tris ('+d.ground+' ground) · open inside <span class="'+(d.inner_open?'bad':'')+'">'+d.inner_open+'</span>';cell.appendChild(cnt)}
+// close-ups: a camera low by the kerb, a few metres off, so the texture shows
+if(DATA.compare_note)document.getElementById('cmpnote').textContent=DATA.compare_note;
+// ── the UV comparison: our path-following UVs vs plain plan (x, y) UVs vs none, a checker then the real material,
+// and the normal map on vs off under a low light
+function checkerTexture(){const c=document.createElement('canvas');c.width=c.height=512;const x=c.getContext('2d');
+  for(let i=0;i<8;i++)for(let j=0;j<8;j++){x.fillStyle=(i+j)%2?'#2b6cb0':'#e2e8f0';x.fillRect(i*64,j*64,64,64);x.fillStyle=(i+j)%2?'#fff':'#1a202c';x.font='bold 22px sans-serif';x.fillText(String(j*8+i),i*64+14,j*64+40)}
+  const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.encoding=THREE.sRGBEncoding;return t}
+function cmpView(title,caption,d,make,light){
+  const box=document.createElement('div');box.innerHTML='<h3 style="margin:4px 0;font-size:14px">'+title+'</h3>';
+  const cell=document.createElement('div');cell.className='cell';box.appendChild(cell);const cap=document.createElement('div');cap.className='cap';cap.textContent=caption;box.appendChild(cap);
+  document.getElementById('cmp').appendChild(box);
+  const v=makeView(cell,d,'high');const g=v.group;while(g.children.length)g.children.pop();
+  v.cam.position.multiplyScalar(0.55);v.ctl.update();
+  const V=d.v,c=v.center;
+  for(const [look,F] of Object.entries(d.f)){if(OVER(look))continue;
+    const UV=((d.uvp||{})[look])||((d.uv||{})[look])||[];const pos=new Float32Array(F.length*3),uvP=new Float32Array(F.length*2),uvW=new Float32Array(F.length*2);
+    for(let k=0;k<F.length;k++){const i=F[k];pos.set([V[3*i]-c[0],V[3*i+2]-c[2],-(V[3*i+1]-c[1])],3*k);uvP[2*k]=UV[2*k]||0;uvP[2*k+1]=UV[2*k+1]||0;uvW[2*k]=V[3*i];uvW[2*k+1]=V[3*i+1]}
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.computeVertexNormals();
+    const m=make(look,uvP,uvW,geo);if(m)g.add(new THREE.Mesh(geo,m))}
+  if(light){v.sc.children.filter(o=>o.isLight).forEach(o=>v.sc.remove(o));v.sc.add(new THREE.AmbientLight(0xffffff,0.15));const l=new THREE.DirectionalLight(0xfff1dd,1.8);l.position.set(10,1.2,2);v.sc.add(l)}
+}
+for(const cmpPiece of [].concat(DATA.compare||[])){const d=DATA.pieces[cmpPiece]['high'];const chk=checkerTexture();const P=cmpPiece.replace(/_/g,' ')+', ';
+  const tiled=(look,uv,geo,tile)=>{const a=new Float32Array(uv.length);for(let i=0;i<uv.length;i++)a[i]=uv[i]/tile;geo.setAttribute('uv',new THREE.BufferAttribute(a,2))};
+  cmpView(P+'checker: our path-following UVs','The squares run along the curve and through the join: the pattern follows the path.',d,(look,uvP,uvW,geo)=>{tiled(look,uvP,geo,3);return new THREE.MeshStandardMaterial({map:chk,roughness:0.9})});
+  cmpView(P+'checker: plain plan (x, y) UVs','The squares ignore the curve: they stay on the world grid.',d,(look,uvP,uvW,geo)=>{tiled(look,uvW,geo,3);return new THREE.MeshStandardMaterial({map:chk,roughness:0.9})});
+  cmpView(P+'no UVs','Without coordinates there is nowhere to put an image: one flat colour.',d,(look)=>new THREE.MeshStandardMaterial({color:new THREE.Color(...DATA.mats.low[look].tint),roughness:0.9}));
+  const real=(look,uv,geo,normal)=>{const m=material('high',look);tiled(look,uv,geo,m.userData.tile);if(!normal){m.normalMap=null;m.needsUpdate=true}return m};
+  cmpView(P+'material: path-following UVs','The slab joints run square to the walk and follow its curve.',d,(look,uvP,uvW,geo)=>real(look,uvP,geo,true));
+  cmpView(P+'material: plain plan UVs','The same slabs on the world grid: joints cut across the walk at odd angles.',d,(look,uvP,uvW,geo)=>real(look,uvW,geo,true));
+  cmpView(P+'normal map on, low light','A light skimming the surface: the joints and the broom finish catch it.',d,(look,uvP,uvW,geo)=>real(look,uvP,geo,true),true);
+  cmpView(P+'normal map off, low light','The same light without the normal map: the surface looks painted flat.',d,(look,uvP,uvW,geo)=>real(look,uvP,geo,false),true);
+}
+const close=document.getElementById('close');
+for(const [piece,cc0] of [[DATA.close,DATA.close_cam],[DATA.close2,DATA.close2_cam]]){if(!piece)continue;
+ const rn=document.createElement('div');rn.className='rowname';rn.textContent=piece.replace(/_/g,' ')+' (close)';close.appendChild(rn);
+ for(const lv of ['low','medium','high']){const d=DATA.pieces[piece][lv];const cell=document.createElement('div');cell.className='cell';close.appendChild(cell);label(cell,d);
+  const v=makeView(cell,d,lv);const c=v.center;
+  const cc=cc0||{pos:[1,-3.2,1.6],target:[5,-6.2,0]};
+  v.cam.position.set(cc.pos[0]-c[0],cc.pos[2]-c[2],-(cc.pos[1]-c[1]));v.ctl.target.set(cc.target[0]-c[0],cc.target[2]-c[2],-(cc.target[1]-c[1]));v.cam.near=0.05;v.cam.far=200;v.cam.updateProjectionMatrix();v.ctl.update()}}
+const g=document.getElementById('g');
+for(const piece of DATA.order){
+  const rn=document.createElement('div');rn.className='rowname';rn.textContent=piece.replace(/_/g,' ');g.appendChild(rn);
+  for(const lv of ['low','medium','high']){const d=DATA.pieces[piece][lv];const cell=document.createElement('div');cell.className='cell';g.appendChild(cell);label(cell,d);makeView(cell,d,lv)}
+}
+const demos=document.getElementById('demos');const players=[];
+for(const [name,pk] of Object.entries(DATA.demos||{})){
+  const frames=pk.seq.map(i=>pk.frames[i]);
+  const box=document.createElement('div');box.innerHTML='<h3 style="margin:4px 0;font-size:15px">'+name+'</h3>';
+  const cell=document.createElement('div');cell.className='cell';box.appendChild(cell);
+  const cap=document.createElement('div');cap.className='cap';const ctl=document.createElement('div');ctl.className='ctl';
+  const btn=document.createElement('button');btn.textContent='pause';const sl=document.createElement('input');sl.type='range';sl.min=0;sl.max=frames.length-1;sl.value=0;
+  ctl.append(btn,sl);box.append(ctl,cap);demos.appendChild(box);
+  const v=makeView(cell,frames[frames.length-1],'high');
+  const p={frames,v,sl,cap,i:0,playing:true,btn};players.push(p);
+  p.show=i=>{p.i=i;sl.value=i;build(v,frames[i],'high',false);cap.textContent=frames[i].caption+' · '+frames[i].tris+' tris'};p.show(0);
+  sl.oninput=()=>{p.playing=false;btn.textContent='play';p.show(+sl.value)};
+  btn.onclick=()=>{p.playing=!p.playing;btn.textContent=p.playing?'pause':'play'};
+}
+setInterval(()=>{for(const p of players){if(p.playing)p.show((p.i+1)%p.frames.length)}},220);
+document.getElementById('wire').onchange=e=>{wire=e.target.checked;for(const v of views)v.group.children.forEach(o=>{if(o.userData.wire)o.visible=wire})};
+function loop(){
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  if(canvas.width!==Math.floor(w*R.getPixelRatio())||canvas.height!==Math.floor(h*R.getPixelRatio()))R.setSize(w,h,false);
+  R.setScissor(0,0,w,h);R.setClearColor(css('--bg')||'#f4f3ef');R.clear();
+  const bg=new THREE.Color(css('--card')||'#ffffff');
+  for(const v of views){const r=v.cell.getBoundingClientRect();if(r.bottom<0||r.top>h||r.right<0||r.left>w)continue;
+    const y=h-r.bottom;R.setViewport(r.left,y,r.width,r.height);R.setScissor(r.left,y,r.width,r.height);
+    R.setClearColor(bg);R.clear();v.cam.aspect=r.width/r.height;v.cam.updateProjectionMatrix();R.render(v.sc,v.cam)}
+  requestAnimationFrame(loop);
+}
+loop();
+</script></body></html>
