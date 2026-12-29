@@ -142,10 +142,13 @@ def urdf_to_usd(model: RobotModel, out_dir: Path, name: str, root: str, library:
         ]
         for index, (stl, xyz, rpy) in enumerate(visuals.get(link, [])):
             if stl.resolve() not in meshes:
-                meshes[stl.resolve()] = _mesh_prim(stl)
+                # two robots' files can share a name (each arm's base_link.stl): a later one gets a numbered prim, never overwrites
+                prim, taken = _mesh_prim(stl), set(meshes.values())
+                meshes[stl.resolve()] = next(n for n in (prim, *(f"{prim}_{k}" for k in range(2, 1000))) if n not in taken)
                 _add_mesh(library, stl, meshes[stl.resolve()])
+            # typeless, so the prim stays the Mesh it references (a "def Xform" would make it an Xform no renderer draws)
             lines += [
-                f'        def Xform "visual{index or ""}" (prepend references = @./meshes.usdc@</{meshes[stl.resolve()]}>)',
+                f'        def "visual{index or ""}" (prepend references = @./meshes.usdc@</{meshes[stl.resolve()]}>)',
                 "        {",
                 f"            double3 xformOp:translate = {_vec(xyz)}",
                 f"            quatd xformOp:orient = {_quat(Rotation.from_euler('xyz', rpy))}",
@@ -175,7 +178,9 @@ def urdf_to_usd(model: RobotModel, out_dir: Path, name: str, root: str, library:
             ]
             continue
         token, turn = _axis(joint)
-        if joint.lower is None or joint.upper is None:
+        # A continuous joint (a wheel) turns freely: a revolute joint with no limits.
+        free = joint.type == "continuous"
+        if not free and (joint.lower is None or joint.upper is None):
             raise ValueError(
                 f"{joint.name} has no limits; read the URDF with its limits on (xacro limited:=true)"
             )
@@ -201,8 +206,14 @@ def urdf_to_usd(model: RobotModel, out_dir: Path, name: str, root: str, library:
             body,
             f"        quatf physics:localRot0 = {_quat(origin * turn)}",
             f"        quatf physics:localRot1 = {_quat(turn)}",
-            f"        float physics:lowerLimit = {np.degrees(joint.lower):.9g}",
-            f"        float physics:upperLimit = {np.degrees(joint.upper):.9g}",
+            *(
+                []
+                if free
+                else [
+                    f"        float physics:lowerLimit = {np.degrees(joint.lower):.9g}",
+                    f"        float physics:upperLimit = {np.degrees(joint.upper):.9g}",
+                ]
+            ),
             *(
                 [f"        float physxJoint:maxJointVelocity = {np.degrees(joint.velocity):.9g}"]
                 if joint.velocity
