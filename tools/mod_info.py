@@ -26,12 +26,17 @@ STREAM_KINDS = {"In": "inputs", "Out": "outputs"}
 BASES = ("Module", "NativeModule", "ModuleBase")
 
 
+def source_roots(root: Path) -> list[Path]:
+    """The folders holding a `dimos` package: the repo itself, or each packages/<name>/python of the split layout."""
+    return [root] + sorted(path.parent for path in root.glob("packages/*/python/dimos") if path.is_dir())
+
+
 def repo_root(arg: str | None) -> Path:
     if arg:
         return Path(arg).expanduser().resolve()
     try:
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
-        if (Path(top) / "dimos" / "core").is_dir():
+        if any((source / "dimos" / "core").is_dir() for source in source_roots(Path(top))):
             return Path(top)
     except Exception:
         pass
@@ -80,7 +85,8 @@ class Index:
         self.classes: dict[str, list[tuple[Path, ast.ClassDef]]] = {}
         self.imports: dict[Path, dict[str, tuple[str, str]]] = {}
         top_level = set()
-        for path in (root / "dimos").rglob("*.py"):
+        self.sources = source_roots(root)
+        for path in (path for source in self.sources for path in (source / "dimos").rglob("*.py")):
             if "node_modules" in path.parts or ".venv" in path.parts:
                 continue
             try:
@@ -110,8 +116,9 @@ class Index:
             return here[0]
         module, original = self.imports.get(path, {}).get(name, (None, name))
         if module:
-            module_path = self.root / module.replace(".", "/")
-            source = [entry for entry in self.classes.get(original, []) if entry[0] in (module_path.with_suffix(".py"), module_path / "__init__.py")]
+            module_paths = [source / module.replace(".", "/") for source in self.sources]
+            candidates = {path for module_path in module_paths for path in (module_path.with_suffix(".py"), module_path / "__init__.py")}
+            source = [entry for entry in self.classes.get(original, []) if entry[0] in candidates]
             if source:
                 return source[0]
             if module.split(".")[0] != "dimos":
