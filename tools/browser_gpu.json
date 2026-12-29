@@ -1,0 +1,14 @@
+{
+    "why": "Headless Chromium draws WebGL with SwiftShader (on the CPU) unless told to use the GPU; a busy 3D page then eats 4+ cores. These are the launch flags that give a real GPU renderer, per platform, tried in order. Everything that launches a headless browser reads them from here.",
+    "darwin": [
+        ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"],
+        ["--use-gl=angle", "--use-angle=gl", "--enable-gpu", "--ignore-gpu-blocklist"]
+    ],
+    "linux": [
+        ["--use-angle=vulkan", "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"],
+        ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"]
+    ],
+    "page_load_timeout_ms": 30000,
+    "screenshot_timeout_ms": 10000,
+    "software_renderers": ["swiftshader", "llvmpipe", "softpipe", "lavapipe", "basic render", "subzero"]
+}

@@ -47,6 +47,8 @@ Everything after the tool name is handed to the tool untouched.
 | `icp_stitch` | Offline loop-closure post-processing: tag PGO + ICP stitching |
 | `mod_info` | A dimos module's streams, rpcs, child processes and file I/O from its source, and a scan of a blueprint file for streams that won't connect |
 | `g1_cmd` | Drive a Unitree G1's loco service over DDS: damp, stiffen, self-balance, get up |
+| `controller_record` | Record the dim-controller page (or any page) to a webm with headless Chromium on the GPU: `dtk controller_record [URL] out.webm --seconds N [--domain D] [--run-id R]`; `--check` prints the WebGL renderer |
+| `browser_gpu` | Headless Chromium that draws WebGL on the GPU (Metal on macOS, Vulkan or EGL on NVIDIA Linux; flags in `tools/browser_gpu.json`) and refuses to run on SwiftShader/llvmpipe: `check`, `flags`, `record`, `shot`, `bench`, and `run script.py` for your own Playwright script |
 | `scene_toolkit` | 3D assets -> simulator-ready USD: `dtk scene_toolkit mesh-to-usd in.glb out.usda --collision-hulls`, plus mjcf-to-usd, blender-to-usd, usdcat/usdtree/usdchecker/usdzip, coacd, gltf-transform, assimp ([repo](https://github.com/jeff-hykin/scene_toolkit)) |
 
 `dtk list` has the full set — `db_cp`, `db_delete`, `db_rename`, `db_tree`, `db_to_rrd`,
