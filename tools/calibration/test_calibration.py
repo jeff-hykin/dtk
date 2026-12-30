@@ -622,3 +622,30 @@ def test_boundary_contrast_recovers_known_focal_and_center():
     np.testing.assert_allclose(k, truth, atol=2.)
     with pytest.raises(ValueError, match="four training frames"):
         refine(samples[:3], seed, np.zeros(5), np.eye(4), 'plumb_bob')
+
+
+def test_line_geometry_accepts_perspective_and_wide_angle_3d_segments():
+    from calibration.line_boundaries import line_errors
+    t = np.linspace(0, 1, 25)[:, None]
+    starts = np.array([[-2., -1., 2.], [2., -1., 2.], [-1., .8, 1.]])
+    ends = np.array([[2., -1., 2.], [1., 1., 1.], [1., 1., 3.]])
+    xyz = starts[:, None] + t*(ends-starts)[:, None]
+    for model, d in [('equidistant', D), ('plumb_bob', np.array([.1, .02, .001, 0, 0]))]:
+        pixels = project(xyz.reshape(-1, 3), K, d, model).reshape(3, 25, 2)
+        err, valid = line_errors(pixels, K, d, model)
+        assert valid.all()
+        assert err.max() < 1e-5
+        wrong = K.copy()
+        wrong[:2, 2] += [40, -20]
+        assert np.median(line_errors(pixels, wrong, d, model)[0]) > .3
+
+
+def test_line_refinement_rejects_texture_without_lidar():
+    from calibration.line_boundaries import arcs, refine
+    im = np.zeros((480, 640, 3), dtype=np.uint8)
+    for x in range(40, 620, 40):
+        cv2.line(im, (x, 30), (x, 430), (255, 255, 255), 3)
+    assert len(list(arcs(im))) >= 10
+    pairs = [dict(image=im, points=np.zeros((0, 3))) for _ in range(6)]
+    with pytest.raises(ValueError, match="LiDAR boundary frames"):
+        refine(pairs, K, D, np.eye(4), 'equidistant')

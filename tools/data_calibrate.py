@@ -155,6 +155,8 @@ def parser():
     p.add_argument("--track-span", type=int, default=1, help="Number of future sampled frames searched for LiDAR-supported feature matches (1 through 6)")
     p.add_argument("--surface-tracks", action="store_true", help="Constrain pinhole fits with tracked features on local LiDAR planes; requires rigid motion compensation")
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
+    p.add_argument("--line-boundaries", action="store_true",
+                   help="Experimental joint straight-line and LiDAR refinement assuming square pixels")
     p.add_argument("--boundary-contrast", action="store_true",
                    help="Experimental multiscale focal and center refinement with local shifted controls")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
@@ -195,6 +197,9 @@ def main(argv=None):
         return verify(argv[1:])
     p = parser()
     args = p.parse_args(argv)
+    if args.line_boundaries and (args.boundary_contrast or args.boundary_refinement or args.radial_only
+                                 or args.iterations != 1 or not (args.auto or args.comparison_window)):
+        p.error("--line-boundaries needs one iteration, no other boundary or radial-only mode and --auto or --comparison-window")
     if args.boundary_contrast and (args.boundary_refinement or args.radial_only or args.iterations != 1):
         p.error("Choose one boundary method. Contrast requires one iteration and a free lens center")
     if args.boundary_contrast and not (args.auto or args.comparison_window):
@@ -425,6 +430,14 @@ def main(argv=None):
             k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks, start)
             if args.radial_search:
                 diagnostics["radial_search"] = search
+            if args.line_boundaries:
+                from calibration.line_boundaries import refine as refine_lines
+                frames = sorted({o.frame for o in items if o.frame % 4 != 3})
+                k, d, evidence = refine_lines([pairs[i] for i in frames], k, d, transform, model, args.max_nfev)
+                diagnostics["line_boundaries"] = evidence
+                if evidence["warnings"]:
+                    diagnostics["warnings"].extend(evidence["warnings"])
+                    diagnostics["status"] = "rejected"
             if args.boundary_contrast:
                 from calibration.contrast import boundary_points, distance_field, refine as refine_contrast
                 frames = sorted({o.frame for o in items if o.frame % 4 != 3})

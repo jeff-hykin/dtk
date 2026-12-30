@@ -225,3 +225,20 @@ dtk data calibrate patrol.mcap front_camera --lidar slam_body_points \
 ```
 
 The new directory contains native PNG images, corresponding XYZ arrays in metres, and a JSON manifest with exposure timestamps and the point frame. Every fourth pair is omitted because it is reserved for depth validation. These are raw observations. Pixel-to-point associations must be established independently. For natural landmarks supply matched `xyz_m`, `uv_px` and `timestamps` arrays with one exact manifest timestamp per point to `--landmarks`. For existing surveyed markers, fill in `corners_m` in the exported manifest and pass it to `--tag-survey`. Keep the timestamps so cumulative fits can exclude future measurements. Reserve separate scenes and observations for final verification.
+
+### Straight lines and LiDAR foreground edges
+
+For native images of buildings or other rigid scenes with long straight edges and approximately square pixels, add `--line-boundaries` to an automatic fit or specify a disjoint `--comparison-window`. The option runs after the depth fit and uses only its training frames. It fits focal lengths, center and two radial coefficients while keeping the current mount fixed. It favors similar focal lengths in pixels. Avoid it for anamorphic images, nonuniform resizing or scenes dominated by natural curves.
+
+The method splits long contours at sharp turns. Rays through an ideal straight line lie in a plane through the optical center. The optimizer measures how far each contour moves in native pixels when projected onto this plane. LiDAR foreground edges supply an additional distance to nearby image boundaries at three scales. Inspect `iterations[].line_boundaries` for contour counts, usable fraction, optimizer status and warnings. A low training line error can coexist with incorrect focal length or mount. The cumulative, seed and independent alignment checks still apply.
+
+For the M20 development recording, run once per camera with a fresh output directory.
+
+```sh
+dtk data calibrate m20_1122_patrol_49min_depth_60s.mcap front_camera \
+  --lidar slam_body_points --auto --line-boundaries --spatial-sampling \
+  --start 2 --seconds 50 --frames 40 --points-per-tile 250 --max-nfev 200 \
+  --revision 5426e4f0f36572d16453bbda7a8389317b1bef99 --out lines_front
+```
+
+For the R1 controller recording, append `--reduce-rational --depth-convergence --line-boundaries` to the timed Livox example above. The rational reduction is specific to the near-cancelling root pair in that recording. Neither example constitutes a verified calibration.
