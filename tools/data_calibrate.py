@@ -159,6 +159,8 @@ def main(argv=None):
         p.error("--rectify-fov must be between 30 and 210 degrees")
     if args.rectify_fov is not None and args.iterations != 1:
         p.error("Fixed rectification control requires --iterations 1")
+    if (args.fovs or args.common_domain) and args.iterations != 1:
+        p.error("Shared physical search bounds currently require --iterations 1")
     if args.fovs:
         if args.fov is not None or args.initial:
             p.error("--fovs cannot be combined with --fov or --initial")
@@ -166,8 +168,8 @@ def main(argv=None):
             seeds = [float(x) for x in args.fovs.split(",")]
         except ValueError:
             p.error("--fovs must contain comma-separated numbers")
-        if len(set(seeds)) < 2 or any(not 30 < x < 210 for x in seeds):
-            p.error("--fovs needs at least two different FOVs between 30 and 210")
+        if len(set(seeds)) < 2 or any(not 90 < x < 210 for x in seeds):
+            p.error("--fovs needs at least two different FOVs between 90 and 210")
         args.out.mkdir(parents=True, exist_ok=False)
         original = list(sys.argv[1:] if argv is None else argv)
         child_args = ["--common-domain"]

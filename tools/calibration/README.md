@@ -154,3 +154,11 @@ stamp offset within ±0.5 s against continuous odometry. Its sign is explicit:
 evaluate the pose at `camera_timestamp + clock_offset_seconds`. This is a diagnostic
 parameter, not a correction silently applied to other commands. A constant offset
 does not model rolling shutter, changing decode latency or per-point scan time.
+
+
+Multi-start depth runs now automatically enable `--common-domain`: every FOV
+initialization shares the same physical focal/principal-point/radial search bounds.
+FOV starts must be between 90 and 210 degrees, with one outer iteration. Standalone
+local refinement retains the original seed-relative domain unless explicitly opted
+in. An out-of-domain seed is rejected rather than silently clipped. This removes
+one artificial source of disagreement; it does not remove learned-depth bias.

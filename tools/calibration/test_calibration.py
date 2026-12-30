@@ -369,3 +369,9 @@ def test_multistart_geometry_uses_identical_physical_domains():
     for value in [ga.lower,ga.upper,(ga.lower+ga.upper)/2]:
         ka,da,_=ga.unpack(value);kb,db,_=gb.unpack(value)
         np.testing.assert_allclose(ka,kb);np.testing.assert_allclose(da,db)
+
+
+def test_common_domain_rejects_outside_seed_without_silent_clipping():
+    k=K.copy();k[0,0]=k[1,1]=640/np.deg2rad(60)
+    with pytest.raises(ValueError,match='silently clipped'):
+        Geometry(k,np.zeros(4),np.eye(4),(480,640),common_domain=True)

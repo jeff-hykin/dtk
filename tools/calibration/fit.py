@@ -200,6 +200,8 @@ class Geometry:
             self.bounds=np.maximum(abs(self.lower),abs(self.upper))
             self.start[:4]=[np.log(K[0,0]/self.reference_K[0,0]),np.log(K[1,1]/self.reference_K[1,1]),
                             (K[0,2]-self.reference_K[0,2])/self.w,(K[1,2]-self.reference_K[1,2])/self.h]
+            if np.any(self.start<self.lower) or np.any(self.start>self.upper):
+                raise ValueError("Seed is outside the shared physical search domain; it will not be silently clipped")
 
 
     def unpack(self, x):
