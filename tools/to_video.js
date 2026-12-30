@@ -515,10 +515,13 @@ async function openMcap(path, wanted, stats) {
         return { streams }
     }
     const exact = streams.filter((s) => s.topic === wanted || s.topic === `/${wanted}`)
-    const matches = exact.length > 0 ? exact : streams.filter((s) => s.name === wanted)
+    const named = streams.filter((s) => s.name === wanted)
+    const lastSegment = streams.filter((s) => s.topic.split("/").at(-1) === wanted)
+    const matches = [exact, named, lastSegment].find((found) => found.length > 0) ?? []
     if (matches.length !== 1) {
         const why = matches.length === 0 ? "no image or video stream" : "more than one stream"
-        throw new Error(`to_video: ${why} named "${wanted}". Try --list.\n${matches.map((s) => `  ${s.topic}`).join("\n")}`)
+        console.error(`to_video: ${why} named "${wanted}". Try --list.\n${matches.map((s) => `  ${s.topic}`).join("\n")}`)
+        Deno.exit(1)
     }
     const [stream] = matches
     const encoding = stream.channel.messageEncoding
@@ -551,7 +554,8 @@ async function openDb(path, wanted) {
     const stream = streams.find((s) => s.name === wanted)
     if (stream === undefined) {
         db.close()
-        throw new Error(`to_video: no image or video stream named "${wanted}". Try --list.`)
+        console.error(`to_video: no image or video stream named "${wanted}". Try --list.`)
+        Deno.exit(1)
     }
     const rows = db.prepare(
         `SELECT s.ts, b.data FROM "${wanted}_blob" b JOIN "${wanted}" s ON s.id = b.id ORDER BY s.ts`,
