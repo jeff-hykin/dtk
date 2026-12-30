@@ -135,6 +135,7 @@ def parser():
     p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
     p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
+    p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
     p.add_argument("--frames", type=int, default=20)
     p.add_argument("--start", type=float, default=0)
     p.add_argument("--seconds", type=float, default=60)
@@ -297,7 +298,29 @@ def main(argv=None):
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
+        prefix_paths = []
+        if args.depth_convergence:
+            from calibration.stability import compare
+            for limit in (len(pairs)//3, 2*len(pairs)//3):
+                subset = [o for o in obs if o.frame < limit]
+                pk, pd, pt, diagnostics = fit(subset, geometry, args.max_nfev)
+                path = folder / f"prefix_{limit}.json"
+                path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
+                    K=pk.tolist(), D=pd.tolist(), T_camera_lidar=pt.tolist(), end_timestamp=pairs[limit-1]["ts"],
+                    frames=limit, diagnostics=diagnostics), indent=2))
+                prefix_paths.append(path)
         K, D, T, report = fit(obs, geometry, args.max_nfev)
+        if args.depth_convergence:
+            path = folder / "prefix_full.json"
+            path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
+                K=K.tolist(), D=D.tolist(), T_camera_lidar=T.tolist(), end_timestamp=pairs[-1]["ts"],
+                frames=len(pairs), diagnostics=report), indent=2))
+            prefix_paths.append(path)
+            trajectory = [compare(prefix_paths[i:i+2]) for i in range(2)]
+            report["depth_convergence"] = trajectory
+            if trajectory[-1]["status"] != "consistent":
+                report["warnings"].append("Final cumulative depth fit exceeds the temporal projection stability limit")
+                report["status"] = "rejected"
         reports.append(report)
         print(json.dumps(report, indent=2), flush=True)
         if report["status"] == "rejected":
