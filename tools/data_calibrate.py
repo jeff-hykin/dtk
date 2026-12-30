@@ -174,6 +174,9 @@ def parser():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["r1-stereo"]:
+        from calibration.r1_stereo import main as stereo
+        return stereo(argv[1:])
     if argv[:1] == ["verify-landmarks"]:
         from calibration.verify_landmarks import main as verify
         return verify(argv[1:])

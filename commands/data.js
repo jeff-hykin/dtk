@@ -20,7 +20,7 @@ function passthrough({ name, description, tool, accepts, argumentsLine }) {
         .useRawArgs()
         .action(async (...raw) => {
             const args = raw.flat().filter((each) => typeof each === "string")
-            if (tool === "data_calibrate" && args[0] === "verify-landmarks") {
+            if (tool === "data_calibrate" && ["verify-landmarks", "r1-stereo"].includes(args[0])) {
                 Deno.exit(await runTool(toolsByName[tool], args))
             }
             if (args.length === 0 || wantsHelp(args)) {
