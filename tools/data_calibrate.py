@@ -155,6 +155,8 @@ def parser():
     p.add_argument("--track-span", type=int, default=1, help="Number of future sampled frames searched for LiDAR-supported feature matches (1 through 6)")
     p.add_argument("--surface-tracks", action="store_true", help="Constrain pinhole fits with tracked features on local LiDAR planes; requires rigid motion compensation")
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
+    p.add_argument("--boundary-contrast", action="store_true",
+                   help="Experimental multiscale focal and center refinement with local shifted controls")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
     p.add_argument("--radial-only", action="store_true", help="Fit a shared focal scale and k1 only, preserving aspect, center, higher coefficients and mount")
@@ -193,6 +195,10 @@ def main(argv=None):
         return verify(argv[1:])
     p = parser()
     args = p.parse_args(argv)
+    if args.boundary_contrast and (args.boundary_refinement or args.radial_only or args.iterations != 1):
+        p.error("Choose one boundary method. Contrast requires one iteration and a free lens center")
+    if args.boundary_contrast and not (args.auto or args.comparison_window):
+        p.error("Boundary contrast requires --auto or a separate --comparison-window")
     if args.depth_convergence and args.iterations != 1:
         p.error("Cumulative fits require --iterations 1 to avoid initializing earlier windows from future data")
     if args.export_training_pairs and (not args.inspect or args.fovs):
@@ -278,7 +284,7 @@ def main(argv=None):
                       runs=runs, stability=stability, accepted=False,
                       reason="Independent geometric validation is required even when seed projections agree.")
         if args.auto:
-            from calibration.edges import main as evaluate_edges
+            from calibration.edges import main as evaluate_edges, passes_boundary_check
             available = [run["result"] for run in runs if Path(run["result"]).is_file()]
             report["all_seed_stability"] = compare(available) if len(available) >= 2 else None
             if available:
@@ -295,9 +301,7 @@ def main(argv=None):
                     summaries = {}
                     for path in available:
                         rows = [r for r in evidence["results"] if r["calibration"] == path]
-                        good = sum(r.get("median_px", np.inf) <= 5 and r.get("occupied_cells", 0) >= 10
-                                   and r.get("peripheral_points", 0) >= 30 and r["better_than_all_controls"]
-                                   for r in rows)
+                        good = sum(passes_boundary_check(row) for row in rows)
                         summaries[path] = dict(frames=len(rows), passing_frames=good)
                     report["edge_validation"] = summaries
                     if any(v["passing_frames"] <= v["frames"] / 2 for v in summaries.values()):
@@ -421,6 +425,15 @@ def main(argv=None):
             k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks, start)
             if args.radial_search:
                 diagnostics["radial_search"] = search
+            if args.boundary_contrast:
+                from calibration.contrast import boundary_points, distance_field, refine as refine_contrast
+                frames = sorted({o.frame for o in items if o.frame % 4 != 3})
+                samples = ((boundary_points(pairs[i]), distance_field(pairs[i]["image"])) for i in frames)
+                k, evidence = refine_contrast(samples, k, d, transform, model)
+                diagnostics["boundary_contrast"] = evidence
+                if evidence["at_bound"]:
+                    diagnostics["status"] = "rejected"
+                    diagnostics["warnings"].append("Boundary contrast reached a search bound")
             if args.boundary_refinement:
                 from calibration.boundary_fit import refine as refine_boundaries
                 training_frames = sorted({o.frame for o in items if o.frame % 4 != 3})

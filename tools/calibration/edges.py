@@ -68,11 +68,33 @@ def score(points, bgr, calibration):
     cells = np.floor(uv/[w,h]*[8,5]).astype(int)
     return dict(status='diagnostic',points=len(uv),median_px=float(np.median(error)),
                 p90_px=float(np.percentile(error,90)),fraction_within_5px=float(np.mean(error<=5)),
+                center_points=int((~peripheral).sum()),
+                center_median_px=float(np.median(error[~peripheral])) if (~peripheral).any() else None,
                 peripheral_points=int(peripheral.sum()),
                 peripheral_median_px=float(np.median(error[peripheral])) if peripheral.any() else None,
                 occupied_cells=int(len(np.unique(cells,axis=0))),total_cells=40,
                 shifted_control_medians_px=controls,
                 better_than_all_controls=bool(np.median(error)<min(controls))), uv
+
+
+def passes_boundary_check(row):
+    return (row.get("median_px", np.inf) <= 5 and row.get("occupied_cells", 0) >= 10
+            and row.get("peripheral_points", 0) >= 30 and row.get("better_than_all_controls", False))
+
+
+def summarize_paired(rows, total_frames):
+    passing = sum(passes_boundary_check(row["candidate"]) for row in rows)
+    result = dict(frames=rows, total_frames=total_frames, unscored_frames=total_frames-len(rows),
+                  passing_frames=passing, failed_frames=total_frames-passing,
+                  absolute_check_passed=passing > total_frames/2 and len(rows) >= 6)
+    if len(rows) < 6:
+        return dict(result, status="insufficient_evidence")
+    before, after = [float(np.median([row[key] for row in rows])) for key in ("before", "after")]
+    improved = after < before and sum(row["after"] < row["before"] for row in rows) > len(rows)/2
+    status = "no_consistent_gain"
+    if improved:
+        status = "improved" if result["absolute_check_passed"] else "insufficient_alignment"
+    return dict(result, status=status, relative_improvement=improved, before_px=before, after_px=after)
 
 
 def compare_baseline(pairs, baseline, candidate):
@@ -87,15 +109,10 @@ def compare_baseline(pairs, baseline, candidate):
                   project_visible(boundary, image.shape, candidate)[1])
         if shared.sum() < 20:
             continue
-        before, after = [score(boundary[shared], image, model)[0]['median_px']
-                         for model in (baseline, candidate)]
-        rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()), before=before, after=after))
-    if len(rows) < 6:
-        return dict(status='insufficient_evidence', frames=rows)
-    before, after = [float(np.median([row[key] for row in rows])) for key in ('before','after')]
-    improved = after < before and sum(row['after'] < row['before'] for row in rows) > len(rows)/2
-    return dict(status='improved' if improved else 'no_consistent_gain',
-                before_px=before, after_px=after, frames=rows)
+        before, after = [score(boundary[shared], image, model)[0] for model in (baseline, candidate)]
+        rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()), before=before['median_px'],
+                         after=after['median_px'], baseline=before, candidate=after))
+    return summarize_paired(rows, len(pairs))
 
 
 def main(argv=None):

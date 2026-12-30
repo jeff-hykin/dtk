@@ -583,3 +583,42 @@ def test_cumulative_fit_cannot_inherit_future_data(capsys):
     with pytest.raises(SystemExit):
         main(["unused.mcap", "camera", "--depth-convergence", "--iterations", "2"])
     assert "future data" in capsys.readouterr().err
+
+
+def test_paired_alignment_requires_absolute_accuracy_controls_and_coverage():
+    from calibration.edges import summarize_paired
+    good = dict(median_px=4., occupied_cells=10, peripheral_points=30, better_than_all_controls=True)
+    def check(total=6, **changes):
+        candidate = dict(good, **changes)
+        rows = [dict(before=12., after=candidate['median_px'], candidate=candidate) for _ in range(6)]
+        return summarize_paired(rows, total)
+    assert check()["status"] == "improved"
+    for result in (check(median_px=6.), check(occupied_cells=9), check(peripheral_points=29),
+                   check(better_than_all_controls=False), check(12)):
+        assert result["relative_improvement"]
+        assert result["status"] == "insufficient_alignment"
+        assert not result["absolute_check_passed"]
+    assert check(12)["unscored_frames"] == 6
+
+
+def test_boundary_contrast_recovers_known_focal_and_center():
+    from calibration.contrast import refine, distance_field
+    rng = np.random.default_rng(57)
+    truth = np.array([[430., 0, 320], [0, 430, 240], [0, 0, 1]])
+    seed = truth.copy()
+    seed[:2, 2] += [12, -9]
+    seed[0, 0] *= 1.04
+    seed[1, 1] *= 1.04
+    samples = []
+    for _ in range(12):
+        image = np.zeros((480, 640, 3), np.uint8)
+        uv = rng.integers([80, 80], [560, 400], (50, 2))
+        for point in uv:
+            cv2.circle(image, point, 2, (255, 255, 255), -1)
+        xyz = np.c_[(uv-truth[:2, 2])/430, np.ones(len(uv))]
+        samples.append((xyz, distance_field(image)))
+    k, evidence = refine(samples, seed, np.zeros(5), np.eye(4), 'plumb_bob')
+    assert not evidence["at_bound"]
+    np.testing.assert_allclose(k, truth, atol=2.)
+    with pytest.raises(ValueError, match="four training frames"):
+        refine(samples[:3], seed, np.zeros(5), np.eye(4), 'plumb_bob')
