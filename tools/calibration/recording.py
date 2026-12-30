@@ -213,8 +213,12 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
         tf_history = {}
         topics = [camera, lidar] + [t for t, k in kinds.items() if k in ("TFMessage", "CameraInfo")]
         # Include earlier TF and CameraInfo, which may only be published once.
-        for schema, channel, message in reader.iter_messages(topics=topics, end_time=end):
+        # A pose bracketing the last in-window sample can arrive just after end.
+        pose_end = end + int(1e9) if motion_compensate or map_body_frame else end
+        for schema, channel, message in reader.iter_messages(topics=topics, end_time=pose_end):
             k = kinds[channel.topic]
+            if message.log_time >= end and k != "TFMessage":
+                continue
             if k in ("Image", "CompressedImage", "PointCloud2") and message.log_time < t0 and not (map_body_frame and channel.topic == lidar):
                 continue
             if channel.topic == camera and k != "CompressedVideo" and message.log_time < next_frame:
