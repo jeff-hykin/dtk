@@ -648,6 +648,10 @@ def main(argv=None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("recording", type=Path)
+    parser.add_argument("--also-fit", type=Path, action="append", default=[],
+                        help="Additional recording of the same rig for a shared fit (repeatable)")
+    parser.add_argument("--verify-on", type=Path, action="append", default=[],
+                        help="Separate recording scored only after fitting (repeatable)")
     parser.add_argument(
         "--frames", type=int, default=45, help="frames sampled evenly across the recording"
     )
@@ -685,16 +689,35 @@ def main(argv=None) -> int:
     if args.output.exists() or (args.overlay and args.overlay.exists()):
         parser.error("Choose new output paths")
 
-    camera, (mount_parent, parent_from_camera), frames = load_frames(
-        args.recording, args.frames, args.window, args.raw_latency, args.start, args.end
-    )
-    for frame in frames:
-        split_lidar_points(frame, camera)
-    frames = [f for f in frames if len(f.edge_points) > 50 and len(f.surface_points) > 50]
-    holdout = frames[:: args.holdout_every]
-    training = [f for i, f in enumerate(frames) if i % args.holdout_every]
-    if len(training) < 3 or not holdout:
-        raise SystemExit(f"only {len(frames)} usable frames; need lidar + stereo + tf overlap")
+    paths = [args.recording, *args.also_fit, *args.verify_on]
+    if len({path.resolve() for path in paths}) != len(paths):
+        parser.error("Each fitting or verification recording must be distinct")
+
+    def read(path):
+        cam, mount, frames = load_frames(path, args.frames, args.window, args.raw_latency,
+                                         args.start, args.end)
+        for frame in frames:
+            split_lidar_points(frame, cam)
+        return cam, mount, [f for f in frames if len(f.edge_points)>50 and len(f.surface_points)>50]
+
+    camera, (mount_parent, parent_from_camera), first_frames = read(args.recording)
+    def compatible_frames(path):
+        cam, (parent, mount), frames = read(path)
+        if ((camera.width, camera.height, mount_parent) != (cam.width, cam.height, parent)
+                or not np.allclose(cam.matrix, camera.matrix)
+                or not np.allclose(cam.distortion, camera.distortion)
+                or not np.allclose(mount, parent_from_camera, atol=1e-4)):
+            parser.error(f"CameraInfo or mounting differs in {path}")
+        return frames
+
+    training, holdout = [], []
+    for path in [args.recording, *args.also_fit]:
+        frames = first_frames if path == args.recording else compatible_frames(path)
+        local_train = [f for i, f in enumerate(frames) if i % args.holdout_every]
+        if len(local_train) < 3:
+            parser.error(f"Too few usable training frames in {path}")
+        training.extend(local_train)
+        holdout.extend(frames[::args.holdout_every])
     print(f"{len(training)} training / {len(holdout)} held-out frames")
 
     fit_intrinsics = not args.extrinsic_only
@@ -751,6 +774,24 @@ def main(argv=None) -> int:
     prior_depth = before["median_abs_depth_error_m"]
     passed = (edge is not None and edge <= 5 and depth is not None and prior_depth is not None
               and depth <= prior_depth and after["depth_pixels"] > 0)
+    report["additional_fit_recordings"] = [str(path) for path in args.also_fit]
+    report["transfer"] = []
+    for path in args.verify_on:
+        frames = compatible_frames(path)
+        if len(frames) < 6:
+            report["transfer"].append(dict(recording=str(path), frames=len(frames),
+                                           status="insufficient_evidence"))
+            passed = False
+            continue
+        prior = evaluate(frames, camera, np.eye(4))
+        fitted = evaluate(frames, refined, correction)
+        good = (fitted["median_edge_distance_px"] <= 5 and
+                fitted["median_abs_depth_error_m"] is not None and
+                prior["median_abs_depth_error_m"] is not None and
+                fitted["median_abs_depth_error_m"] <= prior["median_abs_depth_error_m"])
+        passed = passed and good
+        report["transfer"].append(dict(recording=str(path), frames=len(frames),
+                                       before=prior, after=fitted, passed=bool(good)))
     report.update(status="candidate" if passed else "rejected", accepted=False,
                   raw_latency_seconds=args.raw_latency, source="R1 Pro stereo/LiDAR solver a0441d93d6c")
     args.output.write_text(yaml.safe_dump(report, sort_keys=False))
