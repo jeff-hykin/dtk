@@ -135,8 +135,9 @@ def parser():
     p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
     p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
+    p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
     p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
-    p.add_argument("--frames", type=int, default=20)
+    p.add_argument("--frames", type=int, help="Sample count (40 with --auto, otherwise 20)")
     p.add_argument("--start", type=float, default=0)
     p.add_argument("--seconds", type=float, default=60)
     p.add_argument("--motion-compensate", action="store_true", help="Transform complete clouds from LiDAR timestamp to camera timestamp using interpolated rigid-body TF; not per-point scan deskew")
@@ -157,6 +158,8 @@ def parser():
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
+    if args.frames is None:
+        args.frames = 40 if args.auto else 20
     if args.auto:
         if args.inspect or args.initial or args.fov is not None:
             p.error("--auto requires multi-start fitting; use --fovs to specify starts")
@@ -196,7 +199,7 @@ def main(argv=None):
             child_args.append(item)
         if args.auto:
             half = args.seconds / 2
-            child_args.extend(["--seconds", str(half)])
+            child_args.extend(["--seconds", str(half), "--frames", str(args.frames), "--depth-convergence"])
             if args.rectify_fov is None:
                 child_args.extend(["--rectify-fov", "156"])
             if not args.map_body_frame:
@@ -294,7 +297,7 @@ def main(argv=None):
             focal = w / np.deg2rad(args.rectify_fov)
             rect_K = np.array([[focal,0,(w-1)/2],[0,focal,(h-1)/2],[0,0,1]])
             rect_D = np.zeros(4)
-        obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile)
+        obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile, spatial_sampling=args.spatial_sampling)
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
@@ -318,8 +321,8 @@ def main(argv=None):
             prefix_paths.append(path)
             trajectory = [compare(prefix_paths[i:i+2]) for i in range(2)]
             report["depth_convergence"] = trajectory
-            if trajectory[-1]["status"] != "consistent":
-                report["warnings"].append("Final cumulative depth fit exceeds the temporal projection stability limit")
+            if any(step["status"] != "consistent" for step in trajectory):
+                report["warnings"].append("Cumulative depth fits exceed the temporal projection stability limit")
                 report["status"] = "rejected"
         reports.append(report)
         print(json.dumps(report, indent=2), flush=True)

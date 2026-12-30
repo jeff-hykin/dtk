@@ -135,7 +135,7 @@ class Observation:
         return d, cosine, q, outside
 
 
-def observations(pairs, K, D, T, model, infer, output, size=384, max_points=800):
+def observations(pairs, K, D, T, model, infer, output, size=384, max_points=800, *, spatial_sampling=False):
     result = []
     rng = np.random.default_rng(42)
     for index, pair in enumerate(pairs):
@@ -167,7 +167,19 @@ def observations(pairs, K, D, T, model, infer, output, size=384, max_points=800)
             if len(ids) < 80:
                 continue
             if len(ids) > max_points:
-                ids = rng.choice(ids, max_points, replace=False)
+                if spatial_sampling:
+                    # Round-robin over occupied tile regions so dense surfaces
+                    # cannot consume the whole sampling budget.
+                    shuffled = rng.permutation(ids)
+                    grid = (uv[shuffled] * 8 / size).astype(int)
+                    labels = grid[:, 0] + 8 * grid[:, 1]
+                    rounds = np.empty(len(labels), dtype=int)
+                    for cell in np.unique(labels):
+                        selected = np.flatnonzero(labels == cell)
+                        rounds[selected] = np.arange(len(selected))
+                    ids = shuffled[np.argsort(rounds, kind="stable")[:max_points]]
+                else:
+                    ids = rng.choice(ids, max_points, replace=False)
             print(f"Depth frame {index+1}/{len(pairs)}, tile {tile}, {len(ids)} points", flush=True)
             depth = np.asarray(infer(view), float)
             if depth.shape != mask.shape or not np.isfinite(depth).all():
