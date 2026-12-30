@@ -73,6 +73,26 @@ def score(points, bgr, calibration):
                 better_than_all_controls=bool(np.median(error)<min(controls))), uv
 
 
+def compare_baseline(pairs, baseline, candidate):
+    rows = []
+    for pair in pairs:
+        boundary = range_edges(pair['points'])
+        image = pair['image']
+        shared = (project_visible(boundary, image.shape, baseline)[1] &
+                  project_visible(boundary, image.shape, candidate)[1])
+        if shared.sum() < 20:
+            continue
+        before, after = [score(boundary[shared], image, model)[0]['median_px']
+                         for model in (baseline, candidate)]
+        rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()), before=before, after=after))
+    if len(rows) < 6:
+        return dict(status='insufficient_evidence', frames=rows)
+    before, after = [float(np.median([row[key] for row in rows])) for key in ('before','after')]
+    improved = after < before and sum(row['after'] < row['before'] for row in rows) > len(rows)/2
+    return dict(status='improved' if improved else 'no_consistent_gain',
+                before_px=before, after_px=after, frames=rows)
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('recording');p.add_argument('camera');p.add_argument('calibrations',nargs='+')

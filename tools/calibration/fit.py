@@ -348,3 +348,48 @@ def evaluate(observations, K, D, T):
     return dict(median_relative_inverse_range_error=float(np.median(errors)),
                 p90_relative_inverse_range_error=float(np.percentile(errors, 90)),
                 valid_fraction=float(np.mean(valid)), points=len(errors))
+
+
+@dataclass
+class NativeObservation:
+    points: np.ndarray
+    depth: np.ndarray
+    frame: int
+    model: str = "plumb_bob"
+
+    def values(self, K, D, T):
+        xyz = transformed(self.points, T)
+        uv = project(xyz, K, D, self.model)
+        h, w = self.depth.shape
+        distances = np.maximum(np.linalg.norm(xyz, axis=1), .1)
+        outside = (np.maximum(-uv, 0)/[w,h] + np.maximum(uv-[w-1,h-1], 0)/[w,h]).sum(1)
+        outside += np.maximum(.1-xyz[:,2], 0)
+        return sample(self.depth, uv), xyz[:,2]/distances, 1/distances, outside
+
+
+def native_observations(pairs, K, D, T, infer, max_points):
+    result = []
+    rng = np.random.default_rng(42)
+    for index, pair in enumerate(pairs):
+        image = pair['image']
+        h, w = image.shape[:2]
+        xyz = transformed(pair['points'], T)
+        uv = project(xyz, K, D, 'plumb_bob')
+        distance = np.linalg.norm(xyz, axis=1)
+        ids = np.flatnonzero((xyz[:,2] > .1) & (distance > .5) & (distance < 60) &
+                              (uv > 3).all(1) & (uv < [w-4,h-4]).all(1))
+        order = ids[np.argsort(distance[ids])]
+        cells = (uv[order]//3).astype(int)
+        _, first = np.unique(cells, axis=0, return_index=True)
+        ids = order[first]
+        if len(ids) < 80:
+            continue
+        if len(ids) > max_points:
+            ids = rng.choice(ids, max_points, replace=False)
+        depth = np.asarray(infer(image), dtype=float)
+        if depth.shape != (h,w) or not np.isfinite(depth).all():
+            raise ValueError("Invalid native image depth prediction")
+        scale = np.std(depth)
+        if scale > 1e-6:
+            result.append(NativeObservation(pair['points'][ids], (depth-np.median(depth))/scale, index))
+    return result

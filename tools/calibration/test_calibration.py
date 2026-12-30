@@ -456,3 +456,13 @@ def test_frozen_landmark_check_detects_shift_and_missing_periphery():
     assert not evaluate(c,dict(m,uv_px=(uv+[7,0]).tolist()))['measured_geometry_passed']
     inside = np.max(abs(2*uv/[640,480]-1),axis=1) < .6
     assert not evaluate(c,dict(m, uv_px=uv[inside], xyz_m=np.array(m['xyz_m'])[inside]))['measured_geometry_passed']
+
+
+def test_native_inverse_z_matches_lidar_inverse_range():
+    from calibration.fit import NativeObservation
+    xyz = np.array([[0.,0.,2.], [.5,0.,2.], [.2,.3,2.]])
+    k = np.array([[10.,0,10.],[0,10.,10.],[0,0,1.]])
+    obs = NativeObservation(xyz, np.full((20,20), .5), 0)
+    predicted, cosine, inverse_range, outside = obs.values(k, np.zeros(5), np.eye(4))
+    np.testing.assert_allclose(predicted*cosine, inverse_range)
+    np.testing.assert_array_equal(outside, 0.)

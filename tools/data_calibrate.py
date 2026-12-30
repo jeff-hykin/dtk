@@ -137,6 +137,8 @@ def parser():
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
     p.add_argument("--tag-survey", type=Path, help="Match AprilTag 36h11 image corners to surveyed XYZ coordinates from stationary captures")
     p.add_argument("--landmarks", type=Path, help="Measured training correspondences JSON for fisheye refinement")
+    p.add_argument("--comparison-window", type=float, nargs=2, metavar=("START","SECONDS"), help="Require improvement over the seed on a disjoint time window")
+    p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
     p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
@@ -165,6 +167,12 @@ def main(argv=None):
         return verify(argv[1:])
     p = parser()
     args = p.parse_args(argv)
+    if args.comparison_window:
+        start, seconds = args.comparison_window
+        if not np.isfinite([start, seconds]).all() or start < 0 or seconds <= 0:
+            p.error("Invalid comparison window")
+        if start < args.start + args.seconds and start + seconds > args.start:
+            p.error("Comparison window overlaps requested recording window")
     if args.tag_survey and args.landmarks:
         p.error("Choose one landmark input")
     if args.frames is None:
@@ -209,6 +217,8 @@ def main(argv=None):
         if args.auto:
             half = args.seconds / 2
             child_args.extend(["--seconds", str(half), "--frames", str(args.frames), "--depth-convergence"])
+            if not args.comparison_window:
+                child_args.extend(["--comparison-window", str(args.start + half), str(half)])
             if args.rectify_fov is None:
                 child_args.extend(["--rectify-fov", "156"])
             if not args.map_body_frame:
@@ -310,7 +320,13 @@ def main(argv=None):
             focal = w / np.deg2rad(args.rectify_fov)
             rect_K = np.array([[focal,0,(w-1)/2],[0,focal,(h-1)/2],[0,0,1]])
             rect_D = np.zeros(4)
-        obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile, spatial_sampling=args.spatial_sampling)
+        if args.native_depth:
+            if model != "plumb_bob" or args.rectify_fov or args.spatial_sampling:
+                raise ValueError("Native-image depth requires pinhole geometry without tile options")
+            from calibration.fit import native_observations
+            obs = native_observations(pairs, K, D, T, infer, args.points_per_tile)
+        else:
+            obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile, spatial_sampling=args.spatial_sampling)
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
@@ -375,7 +391,7 @@ def main(argv=None):
                   distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
-                  fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
+                  native_depth=args.native_depth, fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
                   point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
                   map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],
                                       T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,
@@ -386,6 +402,24 @@ def main(argv=None):
                                "No per-point scan deskew; optional rigid-cloud motion compensation assumes a static scene.",
                                "k3/k4 (fisheye) and tangential/k3 (pinhole) remain fixed to seed.",
                                "Review overlays and check independent geometric measurements before deployment."])
+    if args.comparison_window:
+        from calibration.edges import compare_baseline
+        start, seconds = args.comparison_window
+        try:
+            check, *_ = read_recording(args.recording, camera, lidar, start=start, seconds=seconds,
+                frames=args.frames, clock=args.clock, tolerance=args.max_dt,
+                motion_compensate=args.motion_compensate, map_body_frame=args.map_body_frame)
+            if any(p["image"].shape[:2] != (h,w) or p["lidar_frame"] != result["point_frame"]
+                   or p["camera_frame"] != pairs[0]["camera_frame"] for p in check):
+                raise ValueError("Comparison stream geometry differs from fitting window")
+            k0, d0, t0 = baseline
+            reference = dict(distortion_model=model, K=k0, D=d0, T_camera_lidar=t0)
+            comparison = compare_baseline(check, reference, result)
+        except ValueError as error:
+            comparison = dict(status="insufficient_evidence", reason=str(error))
+        result["comparison_window"] = dict(start=start, seconds=seconds, **comparison)
+        if comparison["status"] != "improved":
+            result["status"] = status = "rejected"
     (args.out / "calibration.json").write_text(json.dumps(result, indent=2) + "\n")
     overlays(pairs, K, D, T, model, args.out, "after")
     print(f"{status}: {args.out/'calibration.json'}", flush=True)
