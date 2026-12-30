@@ -1,10 +1,11 @@
-"""Objects of one class (cars, say) moved out of the walls they clip, along the wall, then set on the ground.
+"""Objects of one class (cars, say) pushed out of the walls they clip, toward the street, then set on the ground.
 
 An object (a child of <root>/things whose semantic class, `semantics:labels:class`, or name, `<class>_obj...`, is
 CLASS) clips a wall when its collision hull's box (the tightest box around the hull, upright, turned as the object is)
 overlaps a wall's collider box (buildings/collision, ground/laid/walls/*/collider, ground/laid/collision). A clipping
-object slides along that wall (its longer side across the ground), whichever way is shorter, until it clips no wall
-and no other object; then every object of the class (or only those moved, --fit moved) is set on the ground under it:
+object moves straight out of the wall it clips most (across the wall), to the street's side (where the ground a few
+meters out is the road, else where there is ground), until it clips no wall and no other object (the other side when
+that side never frees it); then every object of the class (or only those moved, --fit moved) is set on the ground under it:
 tilted to the ground under its footprint's corners where that ground is one plane (its wheels'; not across a curb; at
 most --max-tilt degrees, from --settle-tilt), then raised or lowered until the lowest of its hull's lowest points (a
 car's tyres) touches the ground under it, only when it floats or sinks more than --settle.
@@ -32,6 +33,7 @@ from ground_collision_check import OVERLAYS, triangles  # noqa: E402
 
 WALL_ROOTS = ("buildings/collision", "ground/laid/walls", "ground/laid/collision")
 GROUND_ROOTS = ("ground/street", "ground/dock")
+ROAD_NAMES = ("asphalt", "road", "lane")
 
 
 def box_of_points(points: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -168,7 +170,7 @@ def main() -> None:
     print(f"{len(walls)} wall boxes")
 
     # The drawn ground's triangles (the most detailed level, overlays left out), for the fit.
-    ground = []
+    ground, road = [], []
     for rel in GROUND_ROOTS:
         top = stage.GetPrimAtPath(root.GetPath().AppendPath(rel))
         if not top:
@@ -180,7 +182,9 @@ def main() -> None:
                     t = triangles(q, xc)
                     if len(t):
                         ground.append(t)
+                        road.append(np.full(len(t), any(k in path.lower() for k in ROAD_NAMES)))
     G = np.concatenate(ground) if ground else np.zeros((0, 3, 3))
+    on_road = np.concatenate(road) if road else np.zeros(0, bool)
     Gmin, Gmax = G[:, :, :2].min(axis=1), G[:, :, :2].max(axis=1)
     print(f"{len(G)} ground triangles")
 
@@ -204,6 +208,11 @@ def main() -> None:
             return False
         sel = [others[i] for i in np.flatnonzero(near)]
         return bool(boxes_overlap(c, a, h, np.array([boxes[k][0] for k in sel]), np.array([boxes[k][1] for k in sel]), np.array([shrunk(boxes[k])[2] for k in sel])).any())
+
+    def road_at(p: np.ndarray) -> bool:
+        """Whether the drawn ground at p is the road (a mesh named as asphalt, road or lane)."""
+        sel = np.flatnonzero((Gmin[:, 0] <= p[0]) & (Gmax[:, 0] >= p[0]) & (Gmin[:, 1] <= p[1]) & (Gmax[:, 1] >= p[1]))
+        return bool(on_road[sel].any()) if len(sel) else False
 
     def ground_at(xy: np.ndarray, near_z: float) -> np.ndarray:
         """The drawn ground under each point nearest `near_z` in height (an object's bottom: not a roof or a ledge
@@ -236,20 +245,34 @@ def main() -> None:
         hits = clipping(name, box0)
         entry = {"object": name, "clipped_walls": int(len(hits))}
         if len(hits):
-            # Along the wall it clips most: its longer horizontal side.
+            # Straight out of the wall it clips most (across its thinner horizontal side), toward the street.
             depths = []
             for i in hits:
                 d = np.abs((c0 - WC[i]) @ WA[i].T) - WH[i]
                 depths.append(-d.max())
             w = hits[int(np.argmax(depths))]
             horizontal = [j for j in range(3) if abs(WA[w][j][2]) < 0.5]
-            j = max(horizontal, key=lambda k: WH[w][k]) if horizontal else 0
-            tangent = np.array([WA[w][j][0], WA[w][j][1], 0.0])
-            tangent /= max(np.linalg.norm(tangent), 1e-9)
+            j = min(horizontal, key=lambda k: WH[w][k]) if horizontal else 0
+            away = np.array([WA[w][j][0], WA[w][j][1], 0.0])
+            away /= max(np.linalg.norm(away), 1e-9)
+            reach = float(np.linalg.norm(h0[:2])) + 2.0
+
+            # The street's side: where the nearest road is (the road's triangles within 40 m), else where ground is.
+            near_road = np.flatnonzero(on_road & (np.linalg.norm(G[:, :, :2].mean(axis=1) - c0[:2], axis=1) < 40.0))
+            if len(near_road):
+                centers = G[near_road][:, :, :2].mean(axis=1)
+                nearest = centers[np.argmin(np.linalg.norm(centers - c0[:2], axis=1))]
+                street = 1.0 if (nearest - c0[:2]) @ away[:2] >= 0 else -1.0
+                entry["toward_road"] = True
+            else:
+                probe = lambda sign: c0[:2] + away[:2] * sign * reach
+                street = max((1.0, -1.0), key=lambda sign: not np.isnan(ground_at(probe(sign)[None], c0[2] - h0[2])[0]))
+                entry["toward_road"] = False
+            signs = (street, -street)
             found = None
-            for k in range(1, int(args.max_shift / args.step) + 1):
-                for sign in (1.0, -1.0):
-                    d = tangent * sign * k * args.step
+            for sign in signs:
+                for k in range(1, int(args.max_shift / args.step) + 1):
+                    d = away * sign * k * args.step
                     moved = (c0 + d, a0, h0)
                     if not len(clipping(name, moved)) and not blocked_by_others(name, moved):
                         found = d
