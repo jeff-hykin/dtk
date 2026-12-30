@@ -135,6 +135,7 @@ def parser():
     p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
     p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
+    p.add_argument("--landmarks", type=Path, help="Measured training correspondences JSON for fisheye refinement")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
     p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
     p.add_argument("--frames", type=int, help="Sample count (40 with --auto, otherwise 20)")
@@ -301,18 +302,29 @@ def main(argv=None):
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
+        def fit_candidate(items):
+            k, d, transform, diagnostics = fit(items, geometry, args.max_nfev)
+            if args.landmarks:
+                from calibration.landmarks import refine
+                if model != "equidistant":
+                    raise ValueError("Measured landmark refinement requires fisheye geometry")
+                k, d, transform, diagnostics["landmark_refinement"] = refine(
+                    args.landmarks, camera, pairs[0]["lidar_frame"], (h, w),
+                    k, d, transform, args.fit_extrinsics)
+            return k, d, transform, diagnostics
+
         prefix_paths = []
         if args.depth_convergence:
             from calibration.stability import compare
             for limit in (len(pairs)//3, 2*len(pairs)//3):
                 subset = [o for o in obs if o.frame < limit]
-                pk, pd, pt, diagnostics = fit(subset, geometry, args.max_nfev)
+                pk, pd, pt, diagnostics = fit_candidate(subset)
                 path = folder / f"prefix_{limit}.json"
                 path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
                     K=pk.tolist(), D=pd.tolist(), T_camera_lidar=pt.tolist(), end_timestamp=pairs[limit-1]["ts"],
                     frames=limit, diagnostics=diagnostics), indent=2))
                 prefix_paths.append(path)
-        K, D, T, report = fit(obs, geometry, args.max_nfev)
+        K, D, T, report = fit_candidate(obs)
         if args.depth_convergence:
             path = folder / "prefix_full.json"
             path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,

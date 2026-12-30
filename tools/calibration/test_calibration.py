@@ -401,3 +401,18 @@ def test_edges_exclude_folded_fisheye_rays():
                        T_camera_lidar=np.eye(4).tolist(), distortion_model='equidistant')
     result, pixels = score(points_on_fold, np.zeros((480, 640, 3), np.uint8), calibration)
     assert result['points'] == len(pixels) == 0
+
+
+def test_measured_landmarks_correct_known_focal_error(tmp_path):
+    from calibration.landmarks import refine
+    rng = np.random.default_rng(17)
+    xyz = rng.uniform([-2., -1., 1.], [2., 1., 4.], (120, 3))
+    pixels = project(xyz, K, D, 'equidistant')
+    path = tmp_path/'measured.json'
+    path.write_text(json.dumps(dict(camera='front', point_frame='body', width=640, height=480,
+                                    xyz_m=xyz.tolist(), uv_px=pixels.tolist())))
+    seed = K.copy()
+    seed[0, 0] *= 1.09
+    k, d, transform, report = refine(path, 'front', 'body', (480, 640), seed, D, np.eye(4), False)
+    check = rng.uniform([-2., -1., 1.], [2., 1., 4.], (30, 3))
+    assert np.max(abs(project(check, k, d, 'equidistant') - project(check, K, D, 'equidistant'))) < .01
