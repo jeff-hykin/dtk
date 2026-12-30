@@ -1777,6 +1777,19 @@ def linear(rgb):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
+def semantic_class(kind):
+    """What a kit piece (by kind) or a fill slab (by look) is, as a camera's segmentation names it (UsdSemantics class)."""
+    if kind.startswith("wall"):
+        return "building"
+    if kind.startswith("road") or kind == "asphalt":
+        return "road"
+    if kind.startswith("sidewalk") or kind == "slab":
+        return "sidewalk"
+    if kind.startswith("curb"):
+        return "curb"
+    return {"paint": "road_marking", "cover": "manhole"}.get(kind, "ground")
+
+
 def piece_text(i, p):
     rot, s, a = np.array(p["rot"]), np.array(p["scale"]), np.array(p["anchor"])
     M = np.eye(4)
@@ -1786,9 +1799,11 @@ def piece_text(i, p):
     pv = "".join(f"            color3f primvars:{k} = {fmt3(linear(v))}\n" for k, v in p["primvars"].items())
     return f"""        def Xform "{p["name"]}" (
             instanceable = true
+            prepend apiSchemas = ["SemanticsLabelsAPI:class"]
             prepend references = @../library/kit_{p["kind"]}/model.usda@
         )
         {{
+            token[] semantics:labels:class = ["{semantic_class(p["kind"])}"]
             matrix4d xformOp:transform = ( {rows} )
             uniform token[] xformOpOrder = ["xformOp:transform"]
             color3f primvars:tint = {fmt3(linear(p["tint"]))}
@@ -2013,9 +2028,10 @@ def leftover_meshes():
             counts_.append(len(q))
             idx_ += list(range(base, base + len(q)))
         meshes += f"""        def Mesh "{look}" (
-            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend apiSchemas = ["MaterialBindingAPI", "SemanticsLabelsAPI:class"]
         )
         {{
+            token[] semantics:labels:class = ["{semantic_class(look)}"]
             int[] faceVertexCounts = [{", ".join(map(str, counts_))}]
             int[] faceVertexIndices = [{", ".join(map(str, idx_))}]
             point3f[] points = [{", ".join(fmt3(v) for v in pts_)}]

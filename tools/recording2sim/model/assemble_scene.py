@@ -161,8 +161,12 @@ def street_lamps(index: Path) -> list[tuple[str, np.ndarray]]:
     return heads
 
 
-def ref(name: str, path: str) -> str:
-    return f'        def Xform "{name}" (\n            prepend references = @{path}@\n        )\n        {{\n        }}\n'
+def ref(name: str, path: str, label: str | None = None) -> str:
+    """A prim referencing `path`; with `label`, its semantic class (UsdSemantics: what a camera's segmentation names it)."""
+    if label is None:
+        return f'        def Xform "{name}" (\n            prepend references = @{path}@\n        )\n        {{\n        }}\n'
+    return (f'        def Xform "{name}" (\n            prepend apiSchemas = ["SemanticsLabelsAPI:class"]\n            prepend references = @{path}@\n        )\n'
+            f'        {{\n            token[] semantics:labels:class = ["{label}"]\n        }}\n')
 
 
 facades = sorted(p.stem for p in (out / "facades").glob("f*.usda"))
@@ -170,11 +174,13 @@ facades = sorted(p.stem for p in (out / "facades").glob("f*.usda"))
 # or merged (vf18's pillar obj0038, merged into obj0052) left its old .usda behind, and it stood over the bins
 placed = model / "objects" / "index.json"
 sys.path.insert(0, str(Path(__file__).parent))
-from object_names import prim_name  # noqa: E402
+from object_names import kind_of, prim_name  # noqa: E402
 
 # each object's prim named <kind>_<id> (object_names), its id kept as customData
 objects = ({m["id"]: prim_name(m, model / "library") for m in json.loads(placed.read_text())} if placed.exists()
            else {p.stem: p.stem for p in (out / "objects").glob("obj*.usda")})
+# and its semantic class: what it is (its kind), "object" when the index does not say
+kinds = ({m["id"]: kind_of(m, model / "library") for m in json.loads(placed.read_text())} if placed.exists() else {})
 
 # spawn points on the walked path, on the ground there
 traj = np.load(args.sim_build / "traj.npz")
@@ -256,15 +262,15 @@ def Xform "{args.name}" (
 {{
     def Scope "ground"
     {{
-{ref("laid", "layout/layout.usda") if use_layout else ref("terrain", "ground/ground.usda")}    }}
+{ref("laid", "layout/layout.usda") if use_layout else ref("terrain", "ground/ground.usda", "ground")}    }}
 
     def Scope "walls"
     {{
-{"".join(ref(f, f"facades/{f}.usda") for f in facades)}    }}
+{"".join(ref(f, f"facades/{f}.usda", "building") for f in facades)}    }}
 
     def Scope "things"
     {{
-{"".join(ref(objects[o], f"objects/{o}.usda").replace("            prepend", f'            customData = {{\n                string id = "{o}"\n            }}\n            prepend', 1) for o in sorted(objects))}    }}
+{"".join(ref(objects[o], f"objects/{o}.usda", kinds.get(o, "object")).replace("            prepend", f'            customData = {{\n                string id = "{o}"\n            }}\n            prepend', 1) for o in sorted(objects))}    }}
 
     def Scope "spawns"
     {{
