@@ -150,6 +150,7 @@ def parser():
     p.add_argument("--scan-arrival-latency", type=float, help="Legacy Livox uptime clock: estimated scan end is MCAP log time minus this many seconds")
     p.add_argument("--livox-deskew", action="store_true", help="Aggregate timed Livox returns around exposure, using nanoseconds after sensor scan-start stamp and 2 ms pose bins")
     p.add_argument("--articulated-reference", help="Continuous reference TF frame; asserts image frame uses optical axes and aligns each scan at its timestamp to the moving camera at exposure")
+    p.add_argument("--track-span", type=int, default=1, help="Number of future sampled frames searched for LiDAR-supported feature matches (1 through 6)")
     p.add_argument("--surface-tracks", action="store_true", help="Constrain pinhole fits with tracked features on local LiDAR planes; requires rigid motion compensation")
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
@@ -193,6 +194,8 @@ def main(argv=None):
         p.error("Articulated alignment currently supports fixed recorded mounting and single-camera fits without --auto")
     if args.tag_survey and args.landmarks:
         p.error("Choose one landmark input")
+    if not 1 <= args.track_span <= 6:
+        p.error("--track-span must be between 1 and 6")
     if args.frames is None:
         args.frames = 40 if args.auto else 20
     if args.auto:
@@ -353,7 +356,7 @@ def main(argv=None):
             if model == "equidistant" or not args.motion_compensate or args.fit_extrinsics:
                 raise ValueError("Surface tracks require a fixed pinhole mount and --motion-compensate")
             from calibration.surface_tracks import collect
-            surface_tracks = collect(pairs, K, D, T, model)
+            surface_tracks = collect(pairs, K, D, T, model, span=args.track_span)
         def fit_candidate(items):
             k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks)
             if args.boundary_refinement:

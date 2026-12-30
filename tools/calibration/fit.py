@@ -317,6 +317,8 @@ def fit(observations, geometry, max_nfev=100, surface_tracks=None):
     singular = np.linalg.svd(np.vstack(blocks), compute_uv=False)
     ratio = float(singular[-1]/max(singular[0],1e-12))
     warnings = []
+    if surface_tracks is not None and not tracks:
+        warnings.append("No LiDAR-supported feature tracks contributed to this fit")
     constraint_active = train[0].model == "equidistant" and monotonic(D,np.deg2rad(100)).min() < .061
     if constraint_active:
         warnings.append("Fit approaches the monotonicity boundary; radial geometry needs independent validation")

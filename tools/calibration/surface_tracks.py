@@ -6,11 +6,11 @@ from calibration.fit import project, rays, transformed
 from calibration.motion_fit import collect_tracks
 
 
-def collect(pairs, K, D, T, model):
+def collect(pairs, K, D, T, model, span=1):
     if any("T_body_reference" not in pair for pair in pairs):
         raise ValueError("Surface tracks need synchronized live scans and rigid-motion TF")
     tracks = []
-    for track in collect_tracks(pairs,T):
+    for track in collect_tracks(pairs,T,span=span):
         pair = pairs[track['frame']]
         uv, visible = project_visible(pair['points'], pair['image'].shape,
             dict(K=K,D=D,T_camera_lidar=T,distortion_model=model))

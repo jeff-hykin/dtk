@@ -113,7 +113,7 @@ def attach_motion_reference(pairs,path,edges=None,reference='map'):
     return sorted(dict(history.get((reference,'base_link'),[])).items())
 
 
-def collect_tracks(pairs, mounting):
+def collect_tracks(pairs, mounting, *, span=1):
     detector=cv2.SIFT_create(nfeatures=3500)
     features=[]
     for pair in pairs:
@@ -122,24 +122,24 @@ def collect_tracks(pairs, mounting):
     matcher=cv2.BFMatcher(cv2.NORM_L2)
     tracks=[]
     for i in range(len(pairs)-1):
-        j=i+1
-        A=mounting @ np.array(pairs[i]['T_body_reference'])
-        B=mounting @ np.array(pairs[j]['T_body_reference'])
-        relative=B @ np.linalg.inv(A)
-        baseline=np.linalg.norm(relative[:3,3])
-        if baseline < .15:
-            continue
-        first,da=features[i];second,db=features[j]
-        if da is None or db is None or min(len(da),len(db))<2:
-            continue
-        forward=matcher.knnMatch(da,db,k=2);backward=matcher.knnMatch(db,da,k=2)
-        reverse={m.queryIdx:m.trainIdx for m,n in backward if m.distance < .7*n.distance}
-        matches=[m for m,n in forward if m.distance < .7*n.distance and reverse.get(m.trainIdx)==m.queryIdx]
-        if len(matches)<30:
-            continue
-        tracks.append(dict(first=first[[m.queryIdx for m in matches]],
-                           second=second[[m.trainIdx for m in matches]],relative=relative,
-                           frame=i,next_frame=j,timestamps=[pairs[i]['ts'],pairs[j]['ts']],baseline=float(baseline)))
+        for j in range(i+1,min(i+1+span,len(pairs))):
+            A=mounting @ np.array(pairs[i]['T_body_reference'])
+            B=mounting @ np.array(pairs[j]['T_body_reference'])
+            relative=B @ np.linalg.inv(A)
+            baseline=np.linalg.norm(relative[:3,3])
+            if baseline < (.15 if span == 1 else .075):
+                continue
+            first,da=features[i];second,db=features[j]
+            if da is None or db is None or min(len(da),len(db))<2:
+                continue
+            forward=matcher.knnMatch(da,db,k=2);backward=matcher.knnMatch(db,da,k=2)
+            reverse={m.queryIdx:m.trainIdx for m,n in backward if m.distance < .7*n.distance}
+            matches=[m for m,n in forward if m.distance < .7*n.distance and reverse.get(m.trainIdx)==m.queryIdx]
+            if len(matches)<30:
+                continue
+            tracks.append(dict(first=first[[m.queryIdx for m in matches]],
+                               second=second[[m.trainIdx for m in matches]],relative=relative,
+                               frame=i,next_frame=j,timestamps=[pairs[i]['ts'],pairs[j]['ts']],baseline=float(baseline)))
     return tracks
 
 
