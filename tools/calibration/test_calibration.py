@@ -683,3 +683,29 @@ def test_coverage_distinguishes_baseline_spread_from_an_impossible_point_count(m
     report = edges.inspect_coverage(pairs, models)[0]
     assert report["observations"][0]["visible"] == 0
     assert report["status"] == "insufficient_baseline_returns"
+
+
+def test_shared_line_domain_preserves_depth_seeds_and_limits():
+    from calibration.fit import monotonic, radial_floor
+    from calibration.line_boundaries import SharedLineGeometry
+    geoms = []
+    for f, k1, slack in [(695., -.096, .001), (735., .055, .02)]:
+        k = np.array([[f, 0, 930], [0, f, 555], [0, 0, 1]])
+        d = np.array([k1, radial_floor(k1) + slack, 0., 0.])
+        g = SharedLineGeometry(k, d, np.eye(4), (1080, 1920))
+        actual_k, actual_d, _ = g.unpack(g.start)
+        np.testing.assert_allclose(actual_k, k, atol=1e-10)
+        np.testing.assert_allclose(actual_d, d, atol=1e-12)
+        geoms.append(g)
+    a, b = geoms
+    np.testing.assert_array_equal(a.lower, b.lower)
+    np.testing.assert_array_equal(a.upper, b.upper)
+    for k1 in np.linspace(-.3, .3, 13):
+        x = np.array([0., 0., 0., 0., k1, a.lower[5]])
+        d = a.unpack(x)[1]
+        np.testing.assert_array_equal(d, b.unpack(x)[1])
+        assert monotonic(d, np.deg2rad(100)).min() >= .06-1e-12
+        x[5] += 1e-6
+        assert a.unpack(x)[1][1] - d[1] == pytest.approx(1e-6)
+    with pytest.raises(ValueError, match="outside"):
+        SharedLineGeometry(k, np.array([-.1, -.2, 0., 0.]), np.eye(4), (1080, 1920))

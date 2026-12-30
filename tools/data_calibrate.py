@@ -476,7 +476,8 @@ def main(argv=None):
                 diagnostics["radial_search"] = search
             if args.line_boundaries:
                 from calibration.line_boundaries import refine as refine_lines
-                k, d, evidence = refine_lines([pairs[i] for i in frames], k, d, transform, model, args.max_nfev)
+                k, d, evidence = refine_lines([pairs[i] for i in frames], k, d, transform, model,
+                                               args.max_nfev, common_domain=args.common_domain)
                 diagnostics["line_boundaries"] = evidence
                 if evidence["warnings"]:
                     diagnostics["warnings"].extend(evidence["warnings"])
