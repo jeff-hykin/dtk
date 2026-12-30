@@ -444,3 +444,15 @@ def test_survey_matches_identified_image_corners(tmp_path):
     result = json.loads(out.read_text())
     assert len(result['uv_px']) == 12
     assert np.max(abs(np.array(result['xyz_m'])[:,:2]-result['uv_px'])) < 1
+
+
+def test_frozen_landmark_check_detects_shift_and_missing_periphery():
+    from calibration.verify_landmarks import evaluate
+    uv = np.array([[x,y] for x in range(30,620,40) for y in range(30,460,50)], float)
+    c = dict(camera='front', point_frame='base', width=640, height=480, K=K.tolist(),
+             D=D.tolist(), T_camera_lidar=np.eye(4).tolist(), distortion_model='equidistant')
+    m = dict(c, xyz_m=(3*rays(uv,K,D,'equidistant')).tolist(), uv_px=uv.tolist())
+    assert evaluate(c,m)['measured_geometry_passed']
+    assert not evaluate(c,dict(m,uv_px=(uv+[7,0]).tolist()))['measured_geometry_passed']
+    inside = np.max(abs(2*uv/[640,480]-1),axis=1) < .6
+    assert not evaluate(c,dict(m, uv_px=uv[inside], xyz_m=np.array(m['xyz_m'])[inside]))['measured_geometry_passed']

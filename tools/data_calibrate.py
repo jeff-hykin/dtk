@@ -158,6 +158,10 @@ def parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["verify-landmarks"]:
+        from calibration.verify_landmarks import main as verify
+        return verify(argv[1:])
     p = parser()
     args = p.parse_args(argv)
     if args.tag_survey and args.landmarks:
