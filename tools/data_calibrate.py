@@ -1,0 +1,274 @@
+"""Fit camera intrinsics/distortion to synchronized LiDAR with Depth Anything V2.
+
+Writes a candidate calibration and held-out diagnostics; never changes the MCAP.
+Fisheye uses overlapping perspective tiles, not a single flattened image.
+Requires approximate intrinsics and a LiDAR->camera optical transform (from MCAP
+CameraInfo/constant TF, or --initial JSON). This is a local refinement, not a
+guaranteed target-free recovery from unknown mounting and unknown lens geometry.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import subprocess
+
+import cv2
+import numpy as np
+
+from calibration.fit import Geometry, fit, observations, project, transformed, monotonic
+from calibration.recording import read_recording, resolve_tf
+
+
+class DepthAnything:
+    def __init__(self, model, revision, device, cache):
+        import torch
+        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+        self.torch = torch
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        self.device = device
+        self.processor = AutoImageProcessor.from_pretrained(model, revision=revision)
+        self.model = AutoModelForDepthEstimation.from_pretrained(model, revision=revision).to(device).eval()
+        self.identity = dict(model=model, revision=getattr(self.model.config, "_commit_hash", None) or revision,
+                             device=device)
+        self.cache = cache
+        cache.mkdir(parents=True, exist_ok=True)
+        print(f"Depth Anything: {self.identity}", flush=True)
+
+    def __call__(self, bgr):
+        key = hashlib.sha256(json.dumps(self.identity, sort_keys=True).encode() +
+                             str(bgr.shape).encode() + bgr.tobytes()).hexdigest()
+        path = self.cache / f"{key}.npy"
+        if path.exists():
+            return np.load(path, allow_pickle=False)
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        inputs = self.processor(images=rgb, return_tensors="pt").to(self.device)
+        with self.torch.inference_mode():
+            prediction = self.model(**inputs).predicted_depth
+            depth = self.torch.nn.functional.interpolate(prediction.unsqueeze(1), size=bgr.shape[:2],
+                                                        mode="bicubic", align_corners=False)[0, 0].cpu().numpy()
+        np.save(path, depth)
+        return depth
+
+
+def initial_calibration(initial, info, shape, edges, pair, resize, fov=None, transform=None):
+    h, w = shape
+    if fov is not None:
+        focal = w / np.deg2rad(fov)
+        seed = dict(width=w, height=h, K=[[focal,0,(w-1)/2],[0,focal,(h-1)/2],[0,0,1]],
+                    D=[0,0,0,0], distortion_model="equidistant")
+    elif initial:
+        seed = json.loads(Path(initial).read_text())
+    elif info is not None:
+        seed = dict(K=list(getattr(info, "k", getattr(info, "K", []))),
+                    D=list(getattr(info, "d", getattr(info, "D", []))),
+                    width=info.width, height=info.height, distortion_model=info.distortion_model)
+    else:
+        raise ValueError("No CameraInfo for this camera. Supply --initial JSON with width, height, K, D, "
+                         "distortion_model and optionally T_camera_lidar (4x4, optical axes).")
+    K, D = np.array(seed["K"], float).reshape(3, 3), np.array(seed["D"], float).ravel()
+    model = seed["distortion_model"]
+    if model not in ("equidistant", "plumb_bob"):
+        raise ValueError("Supported distortion_model values: equidistant (fisheye), plumb_bob")
+    if len(D) != (4 if model == "equidistant" else 5):
+        raise ValueError("equidistant needs 4 coefficients; plumb_bob needs 5")
+    if (seed["height"], seed["width"]) != (h, w):
+        if not resize:
+            raise ValueError(f"Seed is {seed['width']}x{seed['height']}, stream is {w}x{h}. "
+                             "Use --resize-initial only for a known full-image resize; cropped streams need new intrinsics.")
+        K[0] *= w / seed["width"]
+        K[1] *= h / seed["height"]
+    if transform:
+        seed["T_camera_lidar"] = json.loads(Path(transform).read_text())["T_camera_lidar"]
+    if "T_camera_lidar" in seed:
+        T = np.array(seed["T_camera_lidar"], float).reshape(4, 4)
+    else:
+        if not pair["camera_frame"] or not pair["lidar_frame"]:
+            raise ValueError("Missing sensor frame IDs; supply T_camera_lidar explicitly")
+        if "optical" not in pair["camera_frame"]:
+            raise ValueError(f"Camera frame {pair['camera_frame']!r} is not explicitly optical. "
+                             "Supply T_camera_lidar in --initial to establish right/down/forward axes.")
+        T = resolve_tf(edges, pair["lidar_frame"], pair["camera_frame"])
+    if not all(np.isfinite(x).all() for x in (K, D, T)) or min(K[0, 0], K[1, 1]) <= 0:
+        raise ValueError("Invalid/nonfinite calibration parameters")
+    if not np.allclose(K[2], [0, 0, 1]) or abs(K[0, 1]) > 1e-8 or abs(K[1, 0]) > 1e-8:
+        raise ValueError("K must have zero skew and bottom row [0,0,1]")
+    if not np.allclose(T[3], [0, 0, 0, 1]) or not np.allclose(T[:3, :3].T @ T[:3, :3], np.eye(3), atol=1e-5) or np.linalg.det(T[:3, :3]) < 0.999:
+        raise ValueError("T_camera_lidar must be a proper rigid transform")
+    if model == "equidistant" and monotonic(D, np.deg2rad(100)).min() <= 0.05:
+        raise ValueError("Initial fisheye model folds within 100 degrees off-axis")
+    return K, D, T, model
+
+
+def overlays(pairs, K, D, T, model, output, prefix):
+    for i, pair in enumerate(pairs):
+        if i % 4 != 3:
+            continue
+        bgr = pair["image"].copy()
+        xyz = transformed(pair["points"], T)
+        uv = project(xyz, K, D, model)
+        distance = np.linalg.norm(xyz, axis=1)
+        h, w = bgr.shape[:2]
+        valid = (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h) & (distance > 0.5)
+        if model != "equidistant":
+            valid &= xyz[:, 2] > 0
+        colors = cv2.applyColorMap(np.clip(distance/20*255, 0, 255).astype(np.uint8), cv2.COLORMAP_TURBO).reshape(-1, 3)
+        for j in np.flatnonzero(valid)[np.argsort(distance[valid])[::-1]][::3]:
+            cv2.circle(bgr, tuple(uv[j].astype(int)), 2, tuple(int(c) for c in colors[j]), -1)
+        cv2.imwrite(str(output / f"{prefix}_{i:03d}.jpg"), bgr)
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("recording")
+    p.add_argument("camera")
+    p.add_argument("--lidar", help="PointCloud2 stream; automatic if exactly one")
+    p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
+    p.add_argument("--fov", type=float, help="Initialize a zero-distortion fisheye from horizontal FOV in degrees, ignoring CameraInfo")
+    p.add_argument("--transform", help="JSON containing T_camera_lidar, independent of intrinsics")
+    p.add_argument("--initial", help="Calibration JSON; accepts old M20 ChArUco JSON")
+    p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
+    p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
+    p.add_argument("--out", type=Path, default=Path("camera_calibration"))
+    p.add_argument("--frames", type=int, default=20)
+    p.add_argument("--start", type=float, default=0)
+    p.add_argument("--seconds", type=float, default=60)
+    p.add_argument("--max-dt", type=float, default=0.04, help="Maximum sensor timestamp mismatch, seconds")
+    p.add_argument("--clock", choices=("sensor", "log"), default="sensor")
+    p.add_argument("--tile-size", type=int, default=384)
+    p.add_argument("--points-per-tile", type=int, default=800)
+    p.add_argument("--iterations", type=int, default=1, help="Outer re-rectification/inference iterations")
+    p.add_argument("--max-nfev", type=int, default=100)
+    p.add_argument("--model", default="depth-anything/Depth-Anything-V2-Small-hf")
+    p.add_argument("--revision", default="main")
+    p.add_argument("--device", default="auto", choices=("auto", "cpu", "mps", "cuda"))
+    p.add_argument("--cache", type=Path, default=Path.home()/".cache/dtk/camera_calibrate/depth")
+    p.add_argument("--inspect", action="store_true", help="Validate sampling and seeds without loading a neural model")
+    return p
+
+
+def main(argv=None):
+    p = parser()
+    args = p.parse_args(argv)
+    if args.fovs:
+        if args.fov is not None or args.initial:
+            p.error("--fovs cannot be combined with --fov or --initial")
+        try:
+            seeds = [float(x) for x in args.fovs.split(",")]
+        except ValueError:
+            p.error("--fovs must contain comma-separated numbers")
+        if len(set(seeds)) < 2 or any(not 30 < x < 210 for x in seeds):
+            p.error("--fovs needs at least two different FOVs between 30 and 210")
+        args.out.mkdir(parents=True, exist_ok=False)
+        original = list(sys.argv[1:] if argv is None else argv)
+        child_args = []
+        skip = False
+        for item in original:
+            if skip:
+                skip = False
+                continue
+            if item in ("--fovs", "--out"):
+                skip = True
+                continue
+            if item.startswith("--fovs=") or item.startswith("--out="):
+                continue
+            child_args.append(item)
+        runs, candidates = [], []
+        for index, seed in enumerate(seeds):
+            folder = args.out / f"seed_{index}_{seed:g}"
+            command = [sys.executable, str(Path(__file__).resolve()), *child_args,
+                       "--fov", str(seed), "--out", str(folder)]
+            with (args.out/f"seed_{index}.log").open("w") as log:
+                code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+            result_path = folder/"calibration.json"
+            runs.append(dict(fov=seed, exit_code=code, result=str(result_path), log=str(args.out/f"seed_{index}.log")))
+            if result_path.exists() and json.loads(result_path.read_text())["status"] == "candidate":
+                candidates.append(str(result_path))
+        from calibration.stability import compare
+        stability = compare(candidates) if len(candidates) >= 2 else dict(status="insufficient_candidates")
+        report = dict(status="unvalidated" if stability["status"] == "consistent" and len(candidates)==len(seeds) else "rejected",
+                      runs=runs, stability=stability, accepted=False,
+                      reason="Independent geometric validation is required even when seed projections agree.")
+        (args.out/"multistart.json").write_text(json.dumps(report, indent=2)+"\n")
+        print(json.dumps(report, indent=2))
+        return 2
+    if args.fov is not None and not 30 < args.fov < 210:
+        p.error("--fov must be between 30 and 210 degrees")
+    if args.fov is not None and args.initial:
+        p.error("Choose --fov or --initial, not both")
+    if args.frames < 6 or args.seconds <= 0 or args.start < 0 or args.max_dt <= 0 or args.iterations < 1 or args.max_nfev < 1 or args.points_per_tile < 80 or args.tile_size < 128:
+        p.error("Need frames>=6, seconds/max-dt/iterations/max-nfev>0, start>=0, points-per-tile>=80, tile-size>=128")
+    pairs, edges, info, camera, lidar = read_recording(args.recording, args.camera, args.lidar,
+        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock)
+    h, w = pairs[0]["image"].shape[:2]
+    print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
+    K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
+    if args.inspect:
+        print(json.dumps(dict(width=w, height=h, K=K.ravel().tolist(), D=D.tolist(),
+                              T_camera_lidar=T.tolist(), distortion_model=model), indent=2))
+        return 0
+    args.out.mkdir(parents=True, exist_ok=False)
+    baseline = (K.copy(), D.copy(), T.copy())
+    motion_diagnostics = []
+    for pair in pairs:
+        distance = np.linalg.norm(pair["points"], axis=1)
+        distance = distance[distance > .5]
+        near = float(np.percentile(distance, 5)) if len(distance) else .5
+        motion = pair.get("motion_estimates", [])
+        bound = max((abs(pair["dt"])*max(K[0,0],K[1,1])*
+                     (m["rotation_radps"]+m["translation_mps"]/near) for m in motion), default=None)
+        motion_diagnostics.append(dict(ts=pair["ts"],dt=pair["dt"],pixel_displacement_estimate=bound,
+                                       near_range_m=near,motion=motion))
+    (args.out/"motion.json").write_text(json.dumps(motion_diagnostics,indent=2)+"\n")
+    overlays(pairs, K, D, T, model, args.out, "before")
+    infer = DepthAnything(args.model, args.revision, args.device, args.cache)
+    reports = []
+    baseline_held = None
+    for iteration in range(args.iterations):
+        folder = args.out / f"iteration_{iteration+1}"
+        folder.mkdir()
+        obs = observations(pairs, K, D, T, model, infer, folder, args.tile_size, args.points_per_tile)
+        if baseline_held is None:
+            baseline_held = [o for o in obs if o.frame % 4 == 3]
+        geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics)
+        K, D, T, report = fit(obs, geometry, args.max_nfev)
+        reports.append(report)
+        print(json.dumps(report, indent=2), flush=True)
+        if report["status"] == "rejected":
+            break
+    from calibration.fit import evaluate
+    final_comparison = dict(before=evaluate(baseline_held, *baseline), after=evaluate(baseline_held, K, D, T))
+    improved = final_comparison["after"]["median_relative_inverse_range_error"] < final_comparison["before"]["median_relative_inverse_range_error"]
+    status = "candidate" if improved and all(r["status"] == "candidate" for r in reports) else "rejected"
+    motion_values = [m["pixel_displacement_estimate"] for m in motion_diagnostics if m["pixel_displacement_estimate"] is not None]
+    motion_warning = None
+    if len(motion_values) < len(pairs)*.8:
+        motion_warning = "Insufficient odometry coverage to assess synchronization motion error"
+    elif np.percentile(motion_values,95) > 5:
+        motion_warning = "Estimated synchronization motion displacement exceeds 5 pixels; compensate motion or use a slower/static window"
+    if motion_warning:
+        status = "rejected"
+    result = dict(status=status, motion_warning=motion_warning, accepted=False, geometric_validation="not_established", camera=camera, lidar=lidar, width=w, height=h,
+                  distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
+                  transform_convention="camera optical (right/down/forward) <- lidar, metres",
+                  recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
+                  clock=args.clock, max_dt_seconds=max(abs(p["dt"]) for p in pairs),
+                  sampled_timestamps=[p["ts"] for p in pairs], iterations=reports, held_out=final_comparison,
+                  limitations=["Local refinement around seed; learned depth bias can mimic distortion.",
+                               "Held-out depth agreement is not independent geometric ground truth.",
+                               "No scan deskew or motion compensation; use stationary or slow, static scenes.",
+                               "k3/k4 (fisheye) and tangential/k3 (pinhole) remain fixed to seed.",
+                               "Review overlays and check independent geometric measurements before deployment."])
+    (args.out / "calibration.json").write_text(json.dumps(result, indent=2) + "\n")
+    overlays(pairs, K, D, T, model, args.out, "after")
+    print(f"{status}: {args.out/'calibration.json'}", flush=True)
+    return 0 if status == "candidate" else 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, FileExistsError) as error:
+        print(f"calibrate: {error}", file=sys.stderr)
+        sys.exit(2)

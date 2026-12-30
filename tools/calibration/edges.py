@@ -1,0 +1,94 @@
+"""Independent LiDAR range-boundary/image-edge diagnostics, with shifted controls.
+
+This does not use inferred depth or optimize parameters. Texture edges can coincide
+by chance, so low distances alone are not an accuracy certificate.
+"""
+import argparse
+import json
+from pathlib import Path
+import cv2
+import numpy as np
+from scipy.ndimage import distance_transform_edt, map_coordinates
+from scipy.spatial import cKDTree
+from calibration.fit import project, transformed
+from calibration.recording import read_recording
+
+
+def range_edges(points):
+    distance = np.linalg.norm(points, axis=1)
+    points = points[np.isfinite(points).all(1) & (distance > 0.5) & (distance < 60)]
+    if len(points) < 20:
+        return np.empty((0, 3))
+    distance = np.linalg.norm(points, axis=1)
+    unit = points / distance[:, None]
+    # Bound work deterministically. Keep every original point as a neighbor candidate.
+    ids = np.linspace(0, len(points)-1, min(len(points), 20000), dtype=int)
+    angular, neighbors = cKDTree(unit).query(unit[ids], k=8)
+    angular, neighbors = angular[:, 1:], neighbors[:, 1:]
+    jump = distance[neighbors] - distance[ids, None]
+    boundary = ((angular > np.deg2rad(0.1)) & (angular < np.deg2rad(1.5)) &
+                (jump > np.maximum(0.5, distance[ids, None]*0.15)))
+    # Two farther neighbors reduce isolated-return contamination.
+    return points[ids[boundary.sum(1) >= 2]]
+
+
+def score(points, bgr, calibration):
+    K = np.array(calibration['K']).reshape(3,3)
+    D = np.array(calibration['D'])
+    T = np.array(calibration['T_camera_lidar'])
+    xyz = transformed(points, T)
+    uv = project(xyz, K, D, calibration['distortion_model'])
+    h, w = bgr.shape[:2]
+    keep = ((uv[:,0] > 40) & (uv[:,0] < w-40) & (uv[:,1] > 40) & (uv[:,1] < h-40))
+    if calibration['distortion_model'] != 'equidistant':
+        keep &= xyz[:,2] > 0
+    uv = uv[keep]
+    if len(uv) < 20:
+        return dict(status='insufficient_edges', points=len(uv)), uv
+    gray = cv2.GaussianBlur(cv2.cvtColor(bgr,cv2.COLOR_BGR2GRAY),(5,5),1)
+    edges = cv2.Canny(gray,60,150)
+    distances = distance_transform_edt(edges == 0)
+    def sampled(offset):
+        q = uv + offset
+        return map_coordinates(distances,[q[:,1],q[:,0]],order=1,mode='nearest')
+    error = sampled([0,0])
+    controls = [float(np.median(sampled(offset))) for offset in [[30,0],[-30,0],[0,30],[0,-30]]]
+    peripheral = np.maximum(abs(uv[:,0]-w/2)/(w/2),abs(uv[:,1]-h/2)/(h/2)) > .65
+    cells = np.floor(uv/[w,h]*[8,5]).astype(int)
+    return dict(status='diagnostic',points=len(uv),median_px=float(np.median(error)),
+                p90_px=float(np.percentile(error,90)),fraction_within_5px=float(np.mean(error<=5)),
+                peripheral_points=int(peripheral.sum()),
+                peripheral_median_px=float(np.median(error[peripheral])) if peripheral.any() else None,
+                occupied_cells=int(len(np.unique(cells,axis=0))),total_cells=40,
+                shifted_control_medians_px=controls,
+                better_than_all_controls=bool(np.median(error)<min(controls))), uv
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('recording');p.add_argument('camera');p.add_argument('calibrations',nargs='+')
+    p.add_argument('--start',type=float,default=30);p.add_argument('--seconds',type=float,default=30)
+    p.add_argument('--frames',type=int,default=16);p.add_argument('--out',type=Path,required=True)
+    a=p.parse_args()
+    a.out.mkdir(parents=True,exist_ok=False)
+    pairs,_,_,_,_=read_recording(a.recording,a.camera,frames=a.frames,start=a.start,seconds=a.seconds)
+    calibrations=[json.loads(Path(x).read_text()) for x in a.calibrations]
+    results=[]
+    for i,pair in enumerate(pairs):
+        boundary=range_edges(pair['points'])
+        for j,c in enumerate(calibrations):
+            diagnostic,uv=score(boundary,pair['image'],c)
+            results.append(dict(frame=i,timestamp=pair['ts'],calibration=a.calibrations[j],**diagnostic))
+            overlay=pair['image'].copy()
+            for xy in uv.astype(int): cv2.circle(overlay,tuple(xy),2,(0,255,255),-1)
+            cv2.imwrite(str(a.out/f'candidate_{j}_frame_{i:03d}.jpg'),overlay)
+    report=dict(status='diagnostic_only',window=[a.start,a.start+a.seconds],results=results,
+                thresholds=dict(median_pixels=5,minimum_occupied_cells=10,minimum_peripheral_points=30),
+                limitations=['Texture edges and sparse LiDAR boundaries are ambiguous.',
+                             'Static scene and synchronized sensors required; motion can invalidate comparison.',
+                             'This diagnostic is independent of Depth Anything but is not certified ground truth.'])
+    (a.out/'report.json').write_text(json.dumps(report,indent=2)+'\n')
+    print(a.out/'report.json')
+
+
+if __name__=='__main__': main()

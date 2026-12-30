@@ -1,0 +1,205 @@
+"""Geometry, binary decoding, synchronization and held-out recovery regressions."""
+import json
+from types import SimpleNamespace as NS
+
+import cv2
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from calibration.fit import Geometry, Observation, fit, project, rays, tile_rotations
+from calibration.recording import points, image, resolve_tf, read_recording
+from data_calibrate import initial_calibration
+
+
+K = np.array([[290., 0, 310], [0, 300, 235], [0, 0, 1]])
+D = np.array([-0.06, 0.01, 0, 0])
+
+
+def test_fisheye_opencv_and_back_hemisphere():
+    rng = np.random.default_rng(1)
+    xyz = rng.normal(size=(200, 3)); xyz[:, 2] = abs(xyz[:, 2]) + 0.2
+    expected = cv2.fisheye.projectPoints(xyz[:, None], np.zeros(3), np.zeros(3), K, D)[0][:, 0]
+    np.testing.assert_allclose(project(xyz, K, D, "equidistant"), expected, atol=1e-8)
+    theta = np.deg2rad([0, 40, 78, 95, 100])
+    directions = np.column_stack([np.sin(theta), theta*0, np.cos(theta)])
+    np.testing.assert_allclose(rays(project(directions, K, D, "equidistant"), K, D, "equidistant"), directions, atol=1e-8)
+
+
+def test_pointcloud_padding_endian_and_nan():
+    data = bytearray(64)
+    expected = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9], [np.nan, 0, 0]])
+    for axis in range(3):
+        view = np.ndarray((2, 2), dtype=">f4", buffer=data, offset=axis*4, strides=(32, 12))
+        view[:] = expected[:, axis].reshape(2, 2)
+    msg = NS(fields=[NS(name=a, datatype=7, count=1, offset=i*4) for i, a in enumerate("xyz")],
+             data=data, is_bigendian=True, width=2, height=2, row_step=32, point_step=12)
+    np.testing.assert_allclose(points(msg), expected[:3])
+
+
+def test_image_padding():
+    msg = NS(encoding="rgb8", width=1, height=2, step=4, data=bytes([255, 0, 0, 99, 0, 255, 0, 99]))
+    np.testing.assert_array_equal(image(msg), [[[0, 0, 255]], [[0, 255, 0]]])
+
+
+def test_tf_direction_and_motion_rejection():
+    a, b = np.eye(4), np.eye(4)
+    a[:3, 3] = [1, 2, 3]
+    b[:3, :3] = Rotation.from_euler("z", 40, degrees=True).as_matrix()
+    edges = {("base", "lidar"): [a], ("base", "camera_optical"): [b]}
+    np.testing.assert_allclose(resolve_tf(edges, "lidar", "camera_optical"), np.linalg.inv(b) @ a)
+    moving = a.copy(); moving[0, 3] += 1
+    edges[("base", "lidar")].append(moving)
+    with pytest.raises(ValueError, match="No constant TF path"):
+        resolve_tf(edges, "lidar", "camera_optical")
+
+
+def test_resize_requires_explicit_assertion(tmp_path):
+    path = tmp_path/"seed.json"
+    path.write_text(json.dumps(dict(K=K.tolist(), D=D.tolist(), width=640, height=480,
+                                    distortion_model="equidistant", T_camera_lidar=np.eye(4).tolist())))
+    with pytest.raises(ValueError, match="known full-image resize"):
+        initial_calibration(path, None, (240, 320), {}, {}, False)
+    k, _, _, _ = initial_calibration(path, None, (240, 320), {}, {}, True)
+    np.testing.assert_allclose(k[:2], K[:2]/2)
+
+
+def synthetic_observations():
+    """Analytic nonplanar scenes, independently raycast into seed-rectified tiles."""
+    rng = np.random.default_rng(4)
+    seed_K = K.copy(); seed_K[0, 0] *= 1.025; seed_K[1, 1] *= 0.98
+    seed_K[0, 2] += 3; seed_K[1, 2] -= 2
+    seed_D = D + [0.012, -0.004, 0, 0]
+    result = []
+    size, focal = 112, 72
+    y, x = np.mgrid[:size, :size]
+    tile_rays = np.column_stack([(x.ravel()-(size-1)/2)/focal, (y.ravel()-(size-1)/2)/focal, np.ones(size*size)])
+    tile_rays /= np.linalg.norm(tile_rays, axis=1)[:, None]
+    for frame in range(8):
+        def inv_range(r):
+            return 0.22 + 0.045*np.sin(9*r[:, 0]+frame) + 0.04*np.cos(10*r[:, 1]-frame*0.7) + 0.025*np.sin(7*r[:, 2]+frame)
+        for rotation in tile_rotations()[:3]:
+            raw = project(tile_rays @ rotation.T, seed_K, seed_D, "equidistant")
+            truth = rays(raw, K, D, "equidistant")
+            depth = (inv_range(truth)/tile_rays[:, 2]).reshape(size, size)
+            valid = ((x.ravel() > 12) & (x.ravel() < size-13) & (y.ravel() > 12) & (y.ravel() < size-13)
+                     & (raw[:, 0] > 15) & (raw[:, 0] < 625) & (raw[:, 1] > 15) & (raw[:, 1] < 465))
+            selected = rng.choice(np.flatnonzero(valid), 180, replace=False)
+            xyz = truth[selected] / inv_range(truth[selected])[:, None]
+            result.append(Observation(xyz, depth*3.7+0.4, np.ones((size, size), bool), rotation, focal,
+                                      frame, seed_K, seed_D, "equidistant", (480, 640)))
+    return result, seed_K, seed_D
+
+
+def test_recovers_perturbed_geometry_on_unseen_scenes():
+    obs, seed_K, seed_D = synthetic_observations()
+    k, d, _, report = fit(obs, Geometry(seed_K, seed_D, np.eye(4), (480, 640)), max_nfev=100)
+    assert report["after"]["median_relative_inverse_range_error"] < report["before"]["median_relative_inverse_range_error"] * 0.2
+    np.testing.assert_allclose(k[:2, :2], K[:2, :2], atol=1.5)
+    np.testing.assert_allclose(k[:2, 2], K[:2, 2], atol=1)
+    np.testing.assert_allclose(d[:2], D[:2], atol=0.008)
+
+
+def test_mcap_pairs_by_sensor_time(tmp_path):
+    from mcap_ros2.writer import Writer
+    image_schema = """std_msgs/Header header
+uint32 height
+uint32 width
+string encoding
+uint8 is_bigendian
+uint32 step
+uint8[] data
+================================================================================
+MSG: std_msgs/Header
+builtin_interfaces/Time stamp
+string frame_id
+================================================================================
+MSG: builtin_interfaces/Time
+int32 sec
+uint32 nanosec
+"""
+    cloud_schema = """std_msgs/Header header
+uint32 height
+uint32 width
+sensor_msgs/PointField[] fields
+bool is_bigendian
+uint32 point_step
+uint32 row_step
+uint8[] data
+bool is_dense
+================================================================================
+MSG: std_msgs/Header
+builtin_interfaces/Time stamp
+string frame_id
+================================================================================
+MSG: builtin_interfaces/Time
+int32 sec
+uint32 nanosec
+================================================================================
+MSG: sensor_msgs/PointField
+string name
+uint32 offset
+uint8 datatype
+uint32 count
+"""
+    path = tmp_path/"sample.mcap"
+    with open(path, "wb") as f:
+        writer = Writer(f)
+        im = writer.register_msgdef("sensor_msgs/msg/Image", image_schema)
+        pc = writer.register_msgdef("sensor_msgs/msg/PointCloud2", cloud_schema)
+        for i in range(9):
+            header = dict(stamp=dict(sec=100+i, nanosec=0), frame_id="camera_optical")
+            writer.write_message("/camera", im, dict(header=header, width=2, height=2, encoding="bgr8", is_bigendian=0, step=6, data=bytes(12)), log_time=(100+i)*10**9)
+            cloud = dict(header=dict(stamp=dict(sec=100+i, nanosec=10_000_000), frame_id="lidar"),
+                         width=2, height=1, fields=[dict(name=a, offset=j*4, datatype=7, count=1) for j, a in enumerate("xyz")],
+                         is_bigendian=False, point_step=12, row_step=24, data=np.array([[1,2,3],[4,5,6]], "<f4").tobytes(), is_dense=True)
+            writer.write_message("/cloud", pc, cloud, log_time=(100+i)*10**9+200_000_000)
+        writer.finish()
+    pairs, _, _, camera, lidar = read_recording(path, "camera", frames=20, seconds=20)
+    assert len(pairs) == 9 and camera == "/camera" and lidar == "/cloud"
+    assert max(abs(p["dt"]-0.01) for p in pairs) < 1e-8
+    with pytest.raises(ValueError, match="synchronized pairs"):
+        read_recording(path, "camera", frames=20, seconds=20, clock="log")
+
+
+def test_geometry_cannot_fold_fisheye():
+    from calibration.fit import monotonic
+    g=Geometry(K, np.zeros(4), np.eye(4), (480,640))
+    for k1 in [-0.12, -0.08, 0, 0.12]:
+        for k2 in [-0.06, 0, 0.06]:
+            x=np.array([0,0,0,0,k1,k2])
+            _,d,_=g.unpack(x)
+            assert monotonic(d,np.deg2rad(100)).min() >= .06-1e-9
+
+
+def test_stability_rejects_focal_disagreement(tmp_path):
+    from calibration.stability import compare
+    a=dict(width=640,height=480,camera="camera",K=K.ravel().tolist(),D=D.tolist(),distortion_model="equidistant")
+    pa=tmp_path/"a.json";pb=tmp_path/"b.json"
+    pa.write_text(json.dumps(a));pb.write_text(json.dumps(a))
+    assert compare([pa,pb])["status"] == "consistent"
+    a['K'][0] *= 1.15
+    pb.write_text(json.dumps(a))
+    assert compare([pa,pb])["status"] == "unstable"
+
+
+def test_independent_edge_diagnostic_detects_misalignment():
+    from calibration.edges import score
+    image = np.zeros((480,640,3),np.uint8)
+    image[:,320:] = 255
+    k = np.array([[290.,0,320],[0,290,240],[0,0,1]])
+    calibration = dict(K=k.ravel().tolist(),D=[0,0,0,0],T_camera_lidar=np.eye(4).tolist(),
+                       distortion_model='equidistant')
+    points = np.column_stack([np.zeros(100),np.linspace(-2,2,100),np.full(100,5)])
+    aligned,_ = score(points,image,calibration)
+    calibration['K'][2] += 20
+    shifted,_ = score(points,image,calibration)
+    assert aligned['median_px'] < 2
+    assert shifted['median_px'] > 15
+
+
+def test_insufficient_edges_are_not_a_success():
+    from calibration.edges import score
+    calibration=dict(K=K.ravel().tolist(),D=D.tolist(),T_camera_lidar=np.eye(4).tolist(),distortion_model='equidistant')
+    result,_=score(np.array([[0.,0,5.]]),np.zeros((480,640,3),np.uint8),calibration)
+    assert result['status']=='insufficient_edges'

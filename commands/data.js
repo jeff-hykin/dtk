@@ -492,6 +492,13 @@ export default new Command()
                 }))
             }),
     )
+    .command("calibrate", passthrough({
+        name: "calibrate",
+        description: "Refine camera distortion against LiDAR using Depth Anything, including fisheye; writes held-out diagnostics",
+        tool: "data_calibrate",
+        accepts: ["mcap"],
+        argumentsLine: "<recording.mcap> <camera> [--lidar STREAM] [--initial JSON] [--out DIR]",
+    }))
     .command("clocks", passthrough({
         name: "clocks",
         description: "Find streams on another clock (e.g. an offline re-run stamped with its processing time) and, with --fix, move them onto the recording's clock, measured from motion",

@@ -1,0 +1,91 @@
+# Camera calibration from MCAP and LiDAR
+
+Run from the dtk checkout:
+
+```sh
+deno run -A main.js data calibrate recording.mcap front_camera \
+  --fov 156 --lidar slam_body_points --out calibration_front
+```
+
+`--fov` initializes an equidistant lens from image dimensions, with centered principal
+point and zero distortion, ignoring recorded CameraInfo. No ChArUco calibration is
+required. Without it, supply `--initial` JSON or use CameraInfo from the recording.
+A constant TF path to an explicitly optical camera frame supplies mounting geometry;
+otherwise provide `--transform mounting.json` with `T_camera_lidar` (4x4 matrix,
+metres, camera optical right/down/forward <- point-cloud frame).
+
+`--inspect` validates decoding, synchronization, resolution and seed without inference.
+`--fit-extrinsics` additionally refines mounting within local bounds. FOV is a rough
+initial estimate, not a measurement: run multiple FOV seeds and check agreement.
+`--iterations 2` re-renders perspective tiles and repeats inference after a fit.
+Each run needs a new output directory. The source MCAP is never modified.
+
+Supports raw/compressed images, continuous H.264/H.265 video, PointCloud2, CameraInfo
+and TF encoded as DimOS LCM or ROS2 CDR. Video is decoded sequentially from the
+beginning to preserve references; initial packets before the first decodable keyframe
+are skipped. Sensor timestamps drive pairing; `--clock log` is an explicit alternative.
+Default timestamp tolerance is 40 ms. No motion compensation or scan deskew is done.
+Use slow/static scenes and correctly framed clouds; do not use world-frame points
+with a fixed mounting transform.
+
+Depth Anything V2 Small runs on five overlapping perspective views, with cached
+inference and a recorded model revision. A robust inverse-range objective fits focal
+length, principal point and the first two radial coefficients. Each view has its own
+positive inverse-depth scale and offset. Higher-order coefficients remain fixed.
+The fixed rectification within each optimization is an approximation; outer iterations
+reduce it. Predictions on severely misrectified views can remain systematically biased.
+
+Every fourth frame is held out. Its affine depth parameters are fitted on half its
+points, and scored on the other half. Output `calibration.json` includes before/after
+error, valid support, bounds/convergence warnings and a candidate/rejected status.
+Before/after LiDAR overlays and inference-view images are saved alongside it.
+Exit code 2 indicates rejected calibration or invalid input. A candidate is not an
+independently verified geometric calibration: learned depth bias can imitate lens
+distortion, and unobserved parts of the lens remain unconstrained. Inspect overlays,
+compare multiple seeds and validate against independent geometry before deployment.
+
+Development checks:
+
+```sh
+PYTHONPATH=tools python -m pytest tools/calibration/test_calibration.py -q
+deno check main.js
+```
+
+## Automated seed checks and independent validation
+
+Use `--fovs 140,156,172` instead of `--fov` to run independent initializations.
+Each run is saved separately, with a parent `multistart.json` recording failures
+and pairwise projection disagreement. The necessary repeatability criterion is
+95th-percentile disagreement <=5 native-image pixels, with >=95% shared support.
+It is deliberately stricter than accepting similar learned-depth scores. Passing
+this check still produces `unvalidated`, never `accepted`.
+
+Fisheye models with k3=k4=0 now enforce a radial derivative >=0.06 through 100
+ degrees off-axis inside the parameterization. Models with fixed nonzero higher
+terms are checked and rejected if folding occurs. A nuisance-projected Jacobian
+check rejects weakly observable geometry (smallest/largest singular ratio <0.001).
+Per-frame `motion.json` estimates pixel displacement from synchronization mismatch
+and recorded TF motion. Missing motion coverage or a 95th-percentile estimate >5
+pixels rejects the fit. This is a diagnostic estimate, not scan deskew or a proof
+that motion effects are absent.
+
+The independent diagnostic can be run from the checkout:
+
+```sh
+PYTHONPATH=tools python -m calibration.edges recording.mcap front_camera \
+  run/seed_0_140/calibration.json run/seed_2_172/calibration.json \
+  --start 30 --seconds 30 --out independent_edges
+```
+
+It extracts LiDAR range discontinuities without neural depth, projects them onto
+image edges, and compares distance against four shifted controls. It writes raw
+frame scores, peripheral coverage, and overlays. Provisional necessary diagnostic
+thresholds are median distance <=5px, >=10 of40 spatial cells and >=30 peripheral
+points. Texture can create false correspondences: these metrics cannot by
+themselves certify calibration. Use a separate time window that has not been used
+to choose initialization, optimizer settings, or fit parameters. If it informs
+further tuning, it becomes development data and a fresh final test set is needed.
+
+Every saved calibration explicitly has `accepted: false` until independent
+geometric accuracy is established. Current M20 results are development results,
+not deployable calibration. No old ChArUco parameters were used for these fits.
