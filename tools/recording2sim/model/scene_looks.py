@@ -373,7 +373,14 @@ def apply(scene: Path, level: str, builds: dict, looks_file: Path | None = None,
                 cls = root.GetPath().AppendChild(f"_looks_st_{Tf.MakeValidIdentifier(asset)}")
                 rel = prim.GetPath().MakeRelativePath(place.GetPath())
                 target = st_layer or looks_layer
-                if (asset, str(rel)) not in st_done and not target.GetAttributeAtPath(cls.AppendPath(rel).AppendProperty("primvars:st")):
+                had = target.GetAttributeAtPath(cls.AppendPath(rel).AppendProperty("primvars:st"))
+                if had is not None and had.default is not None:
+                    mesh = UsdGeom.Mesh(prim)
+                    wants = len(mesh.GetPointsAttr().Get() or []) if had.GetInfo("interpolation") == UsdGeom.Tokens.vertex else len(mesh.GetFaceVertexIndicesAttr().Get() or [])
+                    # a model edited since (model-sync): st made for its old faces would land on the wrong ones
+                    if len(had.default) != wants:
+                        had = None
+                if (asset, str(rel)) not in st_done and not had:
                     st_done.add((asset, str(rel)))
                     dense = len(UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get() or []) > 500
                     st = world_st(prim, material(kind)["tile_m"], relative_to=place, per_vertex=dense)
@@ -383,6 +390,9 @@ def apply(scene: Path, level: str, builds: dict, looks_file: Path | None = None,
                                 Sdf.CreatePrimInLayer(target, cls.GetParentPath()).specifier = Sdf.SpecifierOver
                             Sdf.CreatePrimInLayer(target, cls).specifier = Sdf.SpecifierClass
                         spec = Sdf.CreatePrimInLayer(target, cls.AppendPath(rel))
+                        for old in ("primvars:st", "primvars:st:indices"):
+                            if old in spec.attributes:
+                                spec.RemoveProperty(spec.attributes[old])
                         a = Sdf.AttributeSpec(spec, "primvars:st", Sdf.ValueTypeNames.TexCoord2fArray)
                         a.default = st
                         a.SetInfo("interpolation", UsdGeom.Tokens.vertex if dense else UsdGeom.Tokens.faceVarying)
