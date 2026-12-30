@@ -994,22 +994,29 @@ def cmd_set_variant(ws: WS, a) -> None:
     obj_layer = Sdf.Layer.OpenAsAnonymous(str(ws.live / "objects" / f"{a.id}.usda"))
     path = ws.prim(a.id)
 
-    def edit(layer):
+    if a.asset:
+        # swapped in the object's own file: a placement over cannot remove the file's own reference (both were drawn)
+        ws.require(f"zone:{zone}")
+        obj_file = ws.live / "objects" / f"{a.id}.usda"
         for name, old in vis:
-            spec = over_path(layer, f"{path}/visuals/{name}")
-            if a.lod:
-                spec.variantSelections["lod"] = a.lod
-            if a.asset:
-                spec.referenceList.explicitItems = [Sdf.Reference(f"../../library/{a.asset}/model.usda")]
-                # the new model scaled to the old one's measured size (each axis, in the model's own frame)
-                fix = model_extent(ws.live / "library" / old / "model.usda") / np.maximum(model_extent(ws.live / "library" / a.asset / "model.usda"), 1e-6)
-                src = obj_layer.GetPrimAtPath(f"/{a.id}/visuals/{name}").attributes["xformOp:transform"].default
-                m = Gf.Matrix4d().SetScale(Gf.Vec3d(*fix)) * Gf.Matrix4d(src)
-                at = spec.attributes.get("xformOp:transform") or Sdf.AttributeSpec(spec, "xformOp:transform", Sdf.ValueTypeNames.Matrix4d)
-                at.default = m
+            spec = obj_layer.GetPrimAtPath(f"/{a.id}/visuals/{name}")
+            spec.referenceList.ClearEdits()
+            spec.referenceList.prependedItems = [Sdf.Reference(f"../library/{a.asset}/model.usda")]
+            # the new model scaled to the old one's measured size (each axis, in the model's own frame)
+            fix = model_extent(ws.live / "library" / old / "model.usda") / np.maximum(model_extent(ws.live / "library" / a.asset / "model.usda"), 1e-6)
+            at = spec.attributes["xformOp:transform"]
+            at.default = Gf.Matrix4d().SetScale(Gf.Vec3d(*fix)) * Gf.Matrix4d(at.default)
+        tmp = tmp_beside(obj_file)
+        obj_layer.Export(str(tmp))
+        v = ws.commit("set-variant", f"objects/{a.id}.usda", {"id": a.id, "zone": zone, "asset": a.asset}, [(tmp, obj_file)])
+        print(f"v{v} set-variant {a.id} asset={a.asset}")
+    if a.lod:
+        def edit(layer):
+            for name, _ in vis:
+                over_path(layer, f"{path}/visuals/{name}").variantSelections["lod"] = a.lod
 
-    v = ws.edit_layer(f"placement/{zone}.usda", "set-variant", {"id": a.id, "zone": zone, "lod": a.lod, "asset": a.asset}, edit)
-    print(f"v{v} set-variant {a.id} lod={a.lod} asset={a.asset}")
+        v = ws.edit_layer(f"placement/{zone}.usda", "set-variant", {"id": a.id, "zone": zone, "lod": a.lod}, edit)
+        print(f"v{v} set-variant {a.id} lod={a.lod}")
 
 
 def srgb_primvar(rgb) -> np.ndarray:
