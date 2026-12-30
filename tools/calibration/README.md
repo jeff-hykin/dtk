@@ -99,3 +99,9 @@ semantics before use.
 `--rectify-fov 156` fixes the perspective/depth bank for all initializations. This
 is an experimental control for seed-dependent neural predictions, not a claim
 that 156 degrees is the true calibration. It requires one outer iteration.
+
+The two-coefficient fisheye constraint now uses positive exponential slack above
+the exact lower bound on k2. This retains a nonzero gradient where hard clipping
+previously flattened an optimizer direction. The k2 search coordinate is latent;
+it is not an additive physical-coefficient increment. Approaching the constraint
+still requires independent validation and is reported explicitly.

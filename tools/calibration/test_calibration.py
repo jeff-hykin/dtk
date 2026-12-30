@@ -217,3 +217,30 @@ def test_interpolated_motion_transform_direction():
         interpolate_pose(history,99.)
     with pytest.raises(ValueError,match='gap'):
         interpolate_pose([(0,a),(1,b)],.5)
+
+
+def test_fixed_evidence_converges_from_distinct_initializations():
+    obs, seed_K, seed_D = synthetic_observations()
+    fitted=[]
+    for factor in [.94,1.06]:
+        initial=seed_K.copy()
+        initial[0,0]*=factor;initial[1,1]*=factor
+        k,d,_,report=fit(obs,Geometry(initial,seed_D,np.eye(4),(480,640)),max_nfev=100)
+        assert report['optimizer_success']
+        fitted.append((k,d))
+    y,x=np.mgrid[60:420:12j,80:560:16j]
+    uv=np.column_stack([x.ravel(),y.ravel()])
+    directions=rays(uv,*fitted[0],'equidistant')
+    other=project(directions,*fitted[1],'equidistant')
+    assert np.percentile(np.linalg.norm(other-uv,axis=1),95)<1.5
+
+
+def test_monotonic_parameterization_retains_a_gradient():
+    g=Geometry(K,np.zeros(4),np.eye(4),(480,640))
+    x=np.array([0.,0,0,0,-.12,-.06])
+    _,a,_=g.unpack(x)
+    x[5]+=1e-6
+    _,b,_=g.unpack(x)
+    assert (b[1]-a[1])/1e-6 > .01
+    _,seed,_=g.unpack(np.zeros(6))
+    np.testing.assert_allclose(seed,np.zeros(4),atol=1e-12)

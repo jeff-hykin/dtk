@@ -168,14 +168,20 @@ class Geometry:
             # For derivative 1+3*k1*u+5*k2*u^2, enforce >=0.06 on
             # u in [0, radians(100)^2]. Maximize the exact lower bound
             # on k2 at the endpoint and its interior stationary point.
-            umax = np.deg2rad(100)**2
-            locations = [umax]
-            if D[0] < 0:
-                stationary = -2*0.94/(3*D[0])
-                if stationary < umax:
-                    locations.append(stationary)
-            floor = max((-0.94-3*D[0]*u)/(5*u*u) for u in locations)
-            D[1] = max(D[1], floor)
+            def lower_bound(k1):
+                umax = np.deg2rad(100)**2
+                locations = [umax]
+                if k1 < 0:
+                    stationary = -2*.94/(3*k1)
+                    if stationary < umax:
+                        locations.append(stationary)
+                return max((-.94-3*k1*u)/(5*u*u) for u in locations)
+            # Positive slack removes the flat region created by max(k2, floor).
+            # The latent coordinate has unit derivative at the seed.
+            seed_slack = self.D[1]-lower_bound(self.D[0])
+            if seed_slack <= 0:
+                raise ValueError("Seed fisheye must lie strictly inside the monotonic domain")
+            D[1] = lower_bound(D[0]) + seed_slack*np.exp(x[5]/seed_slack)
         if self.extrinsics:
             R = Rotation.from_rotvec(x[6:9]).as_matrix()
             T[:3, :3] = R @ T[:3, :3]
@@ -249,7 +255,7 @@ def fit(observations, geometry, max_nfev=100):
     warnings = []
     constraint_active = train[0].model == "equidistant" and monotonic(D,np.deg2rad(100)).min() < .061
     if constraint_active:
-        warnings.append("Fit reached the monotonicity boundary; clipping can flatten a parameter direction")
+        warnings.append("Fit approaches the monotonicity boundary; radial geometry needs independent validation")
     elif ratio < 1e-3:
         warnings.append("Geometry is weakly observable after removing per-view depth scale/offset")
     if not fit_result.success:
