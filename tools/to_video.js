@@ -747,9 +747,27 @@ await (self.name === WORKER_NAME ? null : new Command()
             console.log(`to_video: ${stats.chunks} chunks hold the stream, zstd via ${stats.zstd}`)
         }
         const span = lastTs - firstTs
-        const videoSeconds = written / (first.kind === "video" ? sourceFps : fps)
-        if (seen < 0.95 * (span * sourceFps + 1)) {
-            console.warn(`to_video: ${seen} frames over ${span.toFixed(0)}s is fewer than ${sourceFps} fps, so the mp4 is shorter than the stream (dropped frames?)`)
+        let videoSeconds = written / (first.kind === "video" ? sourceFps : fps)
+        // A stream that dropped frames runs slower than its median gap says: stretch the mp4's timestamps (no re-encode) so it plays in real time.
+        if (options.fps === undefined && span > 0 && seen < 0.95 * (span * sourceFps + 1)) {
+            // The mp4's own length, since a copied h264 stream keeps the rate its headers declare.
+            const probe = await new Deno.Command("ffprobe", {
+                args: ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", target],
+            }).output()
+            const scale = span / Number(new TextDecoder().decode(probe.stdout).trim())
+            const retimed = `${target}.retimed.mp4`
+            const remux = await new Deno.Command("ffmpeg", {
+                args: ["-hide_banner", "-loglevel", "error", "-y", "-itsscale", String(scale), "-i", target, "-c", "copy", "-movflags", "+faststart", retimed],
+                stdout: "inherit",
+                stderr: "inherit",
+            }).output()
+            if (!remux.success) {
+                console.error(`to_video: retiming the mp4 failed (ffmpeg exited ${remux.code})`)
+                Deno.exit(remux.code)
+            }
+            await Deno.rename(retimed, target)
+            console.log(`to_video: ${seen} frames over ${span.toFixed(0)}s is ${(seen / span).toFixed(1)} fps, not ${sourceFps}: retimed the mp4 to play in real time`)
+            videoSeconds = span
         }
         const size = (await Deno.stat(target)).size
         console.log(`to_video: ${written} frames, ${videoSeconds.toFixed(1)}s, ${megabytes(size)} MB -> ${target}`)
