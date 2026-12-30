@@ -2,7 +2,7 @@
 names (resolved through symlinks, at their paths relative to live/), and MANIFEST.json (the version, each file's sha256,
 the whole set's sha256, and anything that did not resolve). What sim2 pins as a scene source or looks.
 
-usage: export_checkpoint.py WS OUT_DIR
+usage: export_checkpoint.py WS OUT_DIR [--usdz]   (--usdz: also OUT_DIR.usdz, the same files at the same paths, scene.usda first)
 exit 1 when something the scene names does not resolve.
 """
 
@@ -28,6 +28,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ws", type=Path)
     ap.add_argument("out", type=Path)
+    ap.add_argument("--usdz", action="store_true", help="also write OUT_DIR.usdz (a plain package of the same files: CreateNewUsdzPackage rewrites paths and drops prims on these scenes)")
     a = ap.parse_args()
     from pxr import Sdf, UsdUtils
 
@@ -55,6 +56,17 @@ def main() -> None:
     (a.out / "MANIFEST.json").write_text(json.dumps(manifest, indent=1))
     size = sum((a.out / k).stat().st_size for k in files)
     print(f"{len(files)} files, {size / 1e6:.0f} MB, sha256 {whole[:12]} into {a.out}; {len(manifest['unresolved'])} unresolved")
+    if a.usdz:
+        from pxr import Usd
+
+        pkg = a.out.with_suffix(".usdz")
+        writer = Sdf.ZipFileWriter.CreateNew(str(pkg))
+        for rel in ["scene.usda", *sorted(f for f in files if f != "scene.usda")]:
+            writer.AddFile(str(a.out / rel), rel)
+        writer.Save()
+        missing = UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(pkg)))[2]
+        print(f"{pkg}: {pkg.stat().st_size / 1e6:.0f} MB, sha256 {sha256(pkg)[:12]}, opens {bool(Usd.Stage.Open(str(pkg)))}, {len(missing)} unresolved")
+        manifest["unresolved"] += missing
     sys.exit(1 if manifest["unresolved"] else 0)
 
 
