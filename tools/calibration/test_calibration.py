@@ -423,3 +423,24 @@ def test_reflectance_dependence_monotone_and_shuffled():
     x = np.arange(512)
     assert dependence(x, x**2) > 2
     assert dependence(x, np.random.default_rng(42).permutation(x)) < .15
+
+
+def test_survey_matches_identified_image_corners(tmp_path):
+    from calibration.landmarks import extract_survey
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+    image = np.full((240, 540), 255, np.uint8)
+    corners = {}
+    for i in range(3):
+        x = 20 + i*170
+        image[40:140,x:x+100] = cv2.aruco.generateImageMarker(dictionary, i, 100)
+        corners[str(i)] = [[x,40,1],[x+99,40,1],[x+99,139,1],[x,139,1]]
+    cv2.imwrite(str(tmp_path/'capture.png'), image)
+    survey = dict(camera='front', point_frame='body', width=540, height=240,
+                  captures=[dict(image='capture.png', corners_m=corners)])
+    path = tmp_path/'survey.json'
+    path.write_text(json.dumps(survey))
+    out = tmp_path/'matches.json'
+    extract_survey(path,out)
+    result = json.loads(out.read_text())
+    assert len(result['uv_px']) == 12
+    assert np.max(abs(np.array(result['xyz_m'])[:,:2]-result['uv_px'])) < 1

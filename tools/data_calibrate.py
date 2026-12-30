@@ -135,6 +135,7 @@ def parser():
     p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
     p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
+    p.add_argument("--tag-survey", type=Path, help="Match AprilTag 36h11 image corners to surveyed XYZ coordinates from stationary captures")
     p.add_argument("--landmarks", type=Path, help="Measured training correspondences JSON for fisheye refinement")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
     p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
@@ -159,6 +160,8 @@ def parser():
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
+    if args.tag_survey and args.landmarks:
+        p.error("Choose one landmark input")
     if args.frames is None:
         args.frames = 40 if args.auto else 20
     if args.auto:
@@ -272,6 +275,10 @@ def main(argv=None):
                               T_camera_lidar=T.tolist(), distortion_model=model), indent=2))
         return 0
     args.out.mkdir(parents=True, exist_ok=False)
+    if args.tag_survey:
+        from calibration.landmarks import extract_survey
+        args.landmarks = args.out / "detected_landmarks.json"
+        extract_survey(args.tag_survey, args.landmarks)
     baseline = (K.copy(), D.copy(), T.copy())
     motion_diagnostics = []
     for pair in pairs:
