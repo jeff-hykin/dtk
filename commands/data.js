@@ -357,26 +357,26 @@ export default new Command()
         }),
     )
     .command(
-        "flashing",
+        "detect_flicker",
         new Command()
-            .name("flashing")
-            .description("Find flashing in a video, or in a recording's image stream: a patch that changes for a few frames and changes back (a flickering texture, a popping mesh, a blinking shadow, a black frame)")
+            .name("detect_flicker")
+            .description("Find flicker in a video, or in a recording's image stream: a patch that changes for a few frames and changes back (a flickering texture, a popping mesh, a blinking shadow, a black frame)")
             .usage("<video|recording> [stream|topic] [--change N] [--min-area PCT] [--longest N] [--frames DIR] [--json]")
             .useRawArgs()
             .action(async (...raw) => {
                 const args = raw.flat().filter((each) => typeof each === "string")
                 if (args.length === 0 || wantsHelp(args)) {
-                    Deno.exit(await runTool(toolsByName.flashing, ["--help"]))
+                    Deno.exit(await runTool(toolsByName.detect_flicker, ["--help"]))
                 }
                 const [input, ...rest] = args
                 if (/\.(mp4|mkv|mov|avi|webm|m4v)$/i.test(input)) {
-                    Deno.exit(await runTool(toolsByName.flashing, [input, ...rest]))
+                    Deno.exit(await runTool(toolsByName.detect_flicker, [input, ...rest]))
                 }
                 // A recording: its stream encoded as an mp4 first (beside the recording, as to_video names it).
-                const format = requireFormat(input, ["db", "mcap"], "flashing")
+                const format = requireFormat(input, ["db", "mcap"], "detect_flicker")
                 const [stream, ...flags] = rest
                 if (!stream || stream.startsWith("-")) {
-                    console.error("dtk data flashing: a recording needs the image stream (or topic) to check; `dtk data to_video <recording> --list` lists them")
+                    console.error("dtk data detect_flicker: a recording needs the image stream (or topic) to check; `dtk data to_video <recording> --list` lists them")
                     Deno.exit(2)
                 }
                 const video = `${stem(input)}_${flatName(stream)}.mp4`
@@ -385,7 +385,7 @@ export default new Command()
                 if (encoded !== 0) {
                     Deno.exit(encoded)
                 }
-                Deno.exit(await runTool(toolsByName.flashing, [video, ...flags]))
+                Deno.exit(await runTool(toolsByName.detect_flicker, [video, ...flags]))
             }),
     )
     .command(

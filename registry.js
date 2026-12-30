@@ -148,10 +148,10 @@ export const tools = [
         permissions: [...denoRecordingPermissions, "--allow-run"],
     },
     {
-        name: "flashing",
+        name: "detect_flicker",
         kind: "deno",
-        description: "Find frames of a video that flash (a patch that changes for a few frames and changes back)",
-        entry: "tools/flashing.js",
+        description: "Find flicker in a video: a patch that changes for a few frames and changes back",
+        entry: "tools/detect_flicker.js",
         permissions: ["--allow-read", "--allow-write", "--allow-run", "--allow-env", "--allow-net"],
     },
     {

@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run --allow-read --allow-write --allow-run --allow-env --allow-net
 
-// flashing — find frames of a video where a patch changes for 1-3 frames and changes back (motion does not come back).
+// detect_flicker — find frames of a video where a patch changes for 1-3 frames and changes back (motion does not come back).
 
 import { Command } from "https://esm.sh/jsr/@cliffy/command@1.2.1"
 
@@ -109,7 +109,7 @@ function flashed(a, b, last, c, width, height, block, change, reach) {
 }
 
 await new Command()
-    .name("flashing")
+    .name("detect_flicker")
     .description(
         "Find frames of a video that flash: a patch that changes for a frame and changes back (a flickering texture, a " +
             "popping mesh, a blinking shadow, a black frame), told apart from motion, which does not come back.",
@@ -162,7 +162,7 @@ await new Command()
             }
         }
         if (!info) {
-            console.error(`flashing: no frames in ${video}`)
+            console.error(`detect_flicker: no frames in ${video}`)
             Deno.exit(1)
         }
         const total = index + 1
@@ -180,7 +180,7 @@ await new Command()
             console.log(JSON.stringify({ video, frames: total, fps: info.fps, events }, null, 2))
             return
         }
-        console.log(`${video}: ${total} frames at ${info.fps.toFixed(2)} fps, ${events.length} flashing`)
+        console.log(`${video}: ${total} frames at ${info.fps.toFixed(2)} fps, ${events.length} flickering`)
         for (const e of events.slice(0, 200)) {
             console.log(`  frame ${e.frame} (${e.seconds.toFixed(2)} s), ${e.frames} frame${e.frames > 1 ? "s" : ""}: ${e.percent}% of the picture went ${e.kind} and back, in x ${e.box[0]}-${e.box[2]}, y ${e.box[1]}-${e.box[3]}`)
         }
