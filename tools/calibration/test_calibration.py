@@ -489,3 +489,19 @@ def test_legacy_r1_camera_info_preserves_rational_denominator():
     assert model == 'rational_polynomial'
     np.testing.assert_array_equal(d, coeffs)
     np.testing.assert_array_equal(transform, np.eye(4))
+
+
+def test_lidar_surface_track_constraint():
+    from calibration.surface_tracks import residual
+    k = np.array([[300.,0,320],[0,300.,240],[0,0,1.]])
+    d = np.zeros(5)
+    xyz = np.array([[-1.,.2,3.],[.5,.4,3.],[1.,-.4,3.]])
+    pose = np.eye(4)
+    pose[0,3] = .4
+    track = dict(first=project(xyz,k,d,'plumb_bob'),
+                 second=project(xyz+pose[:3,3],k,d,'plumb_bob'),relative=pose,
+                 normals=np.tile([0,0,1.],(3,1)),offset=xyz[:,2])
+    np.testing.assert_allclose(residual(track,k,d,'plumb_bob'),0,atol=1e-8)
+    wrong = k.copy()
+    wrong[0,0] *= 1.1
+    assert np.max(abs(residual(track,wrong,d,'plumb_bob'))) > 3

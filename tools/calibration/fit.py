@@ -256,11 +256,16 @@ def affine_start(obs, K, D, T, subset=None):
     return np.log(a), b
 
 
-def fit(observations, geometry, max_nfev=100):
+def fit(observations, geometry, max_nfev=100, surface_tracks=None):
     train = [o for o in observations if o.frame % 4 != 3]
     held = [o for o in observations if o.frame % 4 == 3]
     if len({o.frame for o in train}) < 4 or len({o.frame for o in held}) < 1:
         raise ValueError("Need >=4 training frames and >=1 held-out frame with enough visible LiDAR")
+    tracks = []
+    if surface_tracks is not None:
+        from calibration.surface_tracks import residual as surface_residual
+        frames = {o.frame for o in train}
+        tracks = [t for t in surface_tracks if t["frame"] in frames and t["next_frame"] in frames]
     n = geometry.count
     x0 = np.r_[geometry.start, np.concatenate([affine_start(o, geometry.K, geometry.D, geometry.T) for o in train])]
     lower = np.r_[geometry.lower, np.tile([-12, -10], len(train))]
@@ -276,6 +281,8 @@ def fit(observations, geometry, max_nfev=100):
             predicted = (a*d+b)*cosine
             norm = max(np.median(q), 0.02)
             residuals.extend([(predicted-q)/norm, outside*10, np.minimum(predicted, 0)/norm])
+        for track in tracks:
+            residuals.append(surface_residual(track, K, D, train[0].model)/20)
         if regularize:
             residuals.append(0.1*x[:n]/geometry.bounds)
             if train[0].model == "equidistant":
@@ -327,7 +334,7 @@ def fit(observations, geometry, max_nfev=100):
         warnings.append("Held-out inverse-range error exceeds 25%")
     if train[0].model == "equidistant" and monotonic(D, np.deg2rad(100)).min() <= 0.05:
         warnings.append("Fisheye polynomial is not monotonic through 100 degrees off-axis")
-    return K, D, T, dict(optimizer_success=bool(fit_result.success), optimizer_message=fit_result.message,
+    return K, D, T, dict(surface_track_pairs=len(tracks), surface_matches=sum(len(t["first"]) for t in tracks), optimizer_success=bool(fit_result.success), optimizer_message=fit_result.message,
                          evaluations=fit_result.nfev, geometry_singular_values=singular.tolist(),
                          geometry_smallest_relative_singular_value=ratio, monotonicity_constraint_active=bool(constraint_active), training_frames=len({o.frame for o in train}),
                          held_out_frames=len({o.frame for o in held}), before=before, after=after,

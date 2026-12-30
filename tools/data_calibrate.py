@@ -150,6 +150,7 @@ def parser():
     p.add_argument("--scan-arrival-latency", type=float, help="Legacy Livox uptime clock: estimated scan end is MCAP log time minus this many seconds")
     p.add_argument("--livox-deskew", action="store_true", help="Aggregate timed Livox returns around exposure, using nanoseconds after sensor scan-start stamp and 2 ms pose bins")
     p.add_argument("--articulated-reference", help="Continuous reference TF frame; asserts image frame uses optical axes and aligns each scan at its timestamp to the moving camera at exposure")
+    p.add_argument("--surface-tracks", action="store_true", help="Constrain pinhole fits with tracked features on local LiDAR planes; requires rigid motion compensation")
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
@@ -347,8 +348,14 @@ def main(argv=None):
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
+        surface_tracks = None
+        if args.surface_tracks:
+            if model == "equidistant" or not args.motion_compensate or args.fit_extrinsics:
+                raise ValueError("Surface tracks require a fixed pinhole mount and --motion-compensate")
+            from calibration.surface_tracks import collect
+            surface_tracks = collect(pairs, K, D, T, model)
         def fit_candidate(items):
-            k, d, transform, diagnostics = fit(items, geometry, args.max_nfev)
+            k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks)
             if args.boundary_refinement:
                 from calibration.boundary_fit import refine as refine_boundaries
                 training_frames = sorted({o.frame for o in items if o.frame % 4 != 3})

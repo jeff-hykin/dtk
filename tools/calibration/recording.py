@@ -410,6 +410,7 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 if motion_compensate:
                     at_image = interpolate_pose(ordered,p["ts"]) @ offset
                     at_cloud = interpolate_pose(ordered,p["ts"]+p["dt"]) @ offset
+                    p["T_body_reference"] = np.linalg.inv(at_image)
                     corrections.append(np.linalg.inv(at_image) @ at_cloud)
                 ts_values = [item[0] for item in ordered]
                 idx = bisect_left(ts_values, p["ts"])
