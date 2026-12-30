@@ -390,3 +390,14 @@ def test_stability_rejects_different_mounting_even_with_identical_intrinsics(tmp
     assert report['status']=='unstable'
     assert report['comparisons'][0]['p95_pixels']<1e-6
     assert report['comparisons'][0]['rig_projection'][0]['p95_pixels']>5
+
+
+def test_edges_exclude_folded_fisheye_rays():
+    from calibration.edges import score
+
+    angle = 2.
+    points_on_fold = np.tile([np.sin(angle), 0., np.cos(angle)], (30, 1))
+    calibration = dict(K=K.tolist(), D=[-.2, 0., 0., 0.],
+                       T_camera_lidar=np.eye(4).tolist(), distortion_model='equidistant')
+    result, pixels = score(points_on_fold, np.zeros((480, 640, 3), np.uint8), calibration)
+    assert result['points'] == len(pixels) == 0

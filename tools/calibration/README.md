@@ -167,3 +167,5 @@ When both candidates contain mounting transforms, seed comparison also projects
 the same rig-frame points at 1, 3 and 10 metres. The full-rig comparison must pass
 in addition to intrinsic-ray agreement. This prevents identical intrinsics from
 hiding inconsistent translations or rotations in `--fit-extrinsics` runs.
+
+Use `dtk data calibrate recording.mcap front_camera --auto --start 2 --seconds 54 --frames 40 --out front_auto` for automated fisheye fitting and independent edge diagnostics. Repeat with the rear stream and a separate output directory. The first half supplies depth fits initialized at 140 and 172 degrees with fixed 156-degree rectification. The second half supplies LiDAR range boundaries and image edges. Live scans use rigid motion compensation. The report counts frames with median distance at most 5 pixels, at least 10 occupied cells and 30 peripheral points, beating all four shifted controls. A majority must pass for every seed. These checks can reject candidates. Metric calibration acceptance still requires independent geometric verification.

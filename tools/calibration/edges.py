@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import distance_transform_edt, map_coordinates
 from scipy.spatial import cKDTree
-from calibration.fit import project, transformed
+from calibration.fit import inverse_domain, project, transformed
 from calibration.recording import read_recording
 
 
@@ -40,7 +40,10 @@ def score(points, bgr, calibration):
     uv = project(xyz, K, D, calibration['distortion_model'])
     h, w = bgr.shape[:2]
     keep = ((uv[:,0] > 40) & (uv[:,0] < w-40) & (uv[:,1] > 40) & (uv[:,1] < h-40))
-    if calibration['distortion_model'] != 'equidistant':
+    if calibration['distortion_model'] == 'equidistant':
+        angle = np.arctan2(np.linalg.norm(xyz[:, :2], axis=1), xyz[:, 2])
+        keep &= angle < inverse_domain(D)[0]
+    else:
         keep &= xyz[:,2] > 0
     uv = uv[keep]
     if len(uv) < 20:
@@ -64,16 +67,19 @@ def score(points, bgr, calibration):
                 better_than_all_controls=bool(np.median(error)<min(controls))), uv
 
 
-def main():
+def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('recording');p.add_argument('camera');p.add_argument('calibrations',nargs='+')
     p.add_argument('--start',type=float,default=30);p.add_argument('--seconds',type=float,default=30)
     p.add_argument('--motion-compensate',action='store_true')
     p.add_argument('--map-body-frame',help='Align a single static map through TF at each image timestamp')
     p.add_argument('--frames',type=int,default=16);p.add_argument('--out',type=Path,required=True)
-    a=p.parse_args()
+    p.add_argument('--lidar')
+    p.add_argument('--clock',choices=('sensor','log'),default='sensor')
+    p.add_argument('--max-dt',type=float,default=.04)
+    a=p.parse_args(argv)
     a.out.mkdir(parents=True,exist_ok=False)
-    pairs,_,_,_,_=read_recording(a.recording,a.camera,frames=a.frames,start=a.start,seconds=a.seconds,motion_compensate=a.motion_compensate,map_body_frame=a.map_body_frame)
+    pairs,_,_,_,_=read_recording(a.recording,a.camera,a.lidar,clock=a.clock,tolerance=a.max_dt,frames=a.frames,start=a.start,seconds=a.seconds,motion_compensate=a.motion_compensate,map_body_frame=a.map_body_frame)
     calibrations=[json.loads(Path(x).read_text()) for x in a.calibrations]
     results=[]
     for i,pair in enumerate(pairs):

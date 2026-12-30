@@ -127,6 +127,7 @@ def parser():
     p.add_argument("--map-body-frame", help="Explicit static-map mode: transform the single map cloud into this body frame at each image timestamp; localization remains unverified")
     p.add_argument("--common-domain", action="store_true", help="Use a shared physical fisheye search domain across FOV starts (automatic with --fovs)")
     p.add_argument("--rectify-fov", type=float, help="Use a fixed FOV rectification/depth bank for every initialization (diagnostic control)")
+    p.add_argument("--auto", action="store_true", help="Fit multiple fisheye starts on the first half of the window and evaluate LiDAR boundary alignment on the second half")
     p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
     p.add_argument("--fov", type=float, help="Initialize a zero-distortion fisheye from horizontal FOV in degrees, ignoring CameraInfo")
     p.add_argument("--transform", help="JSON containing T_camera_lidar, independent of intrinsics")
@@ -155,6 +156,12 @@ def parser():
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
+    if args.auto:
+        if args.inspect or args.initial or args.fov is not None:
+            p.error("--auto requires multi-start fitting; use --fovs to specify starts")
+        args.fovs = args.fovs or "140,172"
+        if args.seconds <= 0 or args.start < 0:
+            p.error("Choose a positive duration and nonnegative start")
     if args.rectify_fov is not None and not 30 < args.rectify_fov < 210:
         p.error("--rectify-fov must be between 30 and 210 degrees")
     if args.rectify_fov is not None and args.iterations != 1:
@@ -178,12 +185,21 @@ def main(argv=None):
             if skip:
                 skip = False
                 continue
+            if args.auto and item == "--auto":
+                continue
             if item in ("--fovs", "--out"):
                 skip = True
                 continue
             if item.startswith("--fovs=") or item.startswith("--out="):
                 continue
             child_args.append(item)
+        if args.auto:
+            half = args.seconds / 2
+            child_args.extend(["--seconds", str(half)])
+            if args.rectify_fov is None:
+                child_args.extend(["--rectify-fov", "156"])
+            if not args.map_body_frame:
+                child_args.append("--motion-compensate")
         runs, candidates = [], []
         for index, seed in enumerate(seeds):
             folder = args.out / f"seed_{index}_{seed:g}"
@@ -200,6 +216,33 @@ def main(argv=None):
         report = dict(status="unvalidated" if stability["status"] == "consistent" and len(candidates)==len(seeds) else "rejected",
                       runs=runs, stability=stability, accepted=False,
                       reason="Independent geometric validation is required even when seed projections agree.")
+        if args.auto:
+            from calibration.edges import main as evaluate_edges
+            available = [run["result"] for run in runs if Path(run["result"]).is_file()]
+            report["all_seed_stability"] = compare(available) if len(available) >= 2 else None
+            if available:
+                edge_dir = args.out / "validation"
+                options = ["--map-body-frame", args.map_body_frame] if args.map_body_frame else ["--motion-compensate"]
+                if args.lidar:
+                    options.extend(["--lidar", args.lidar])
+                try:
+                    evaluate_edges([args.recording, args.camera, *available, "--out", str(edge_dir),
+                                    "--start", str(args.start + half), "--seconds", str(half),
+                                    "--frames", str(args.frames), "--clock", args.clock,
+                                    "--max-dt", str(args.max_dt), *options])
+                    evidence = json.loads((edge_dir / "report.json").read_text())
+                    summaries = {}
+                    for path in available:
+                        rows = [r for r in evidence["results"] if r["calibration"] == path]
+                        good = sum(r.get("median_px", np.inf) <= 5 and r.get("occupied_cells", 0) >= 10
+                                   and r.get("peripheral_points", 0) >= 30 and r["better_than_all_controls"]
+                                   for r in rows)
+                        summaries[path] = dict(frames=len(rows), passing_frames=good)
+                    report["edge_validation"] = summaries
+                    if any(v["passing_frames"] <= v["frames"] / 2 for v in summaries.values()):
+                        report.update(status="rejected", reason="Too few frames pass independent LiDAR boundary checks")
+                except ValueError as error:
+                    report.update(status="rejected", reason=f"Insufficient validation evidence: {error}")
         (args.out/"multistart.json").write_text(json.dumps(report, indent=2)+"\n")
         print(json.dumps(report, indent=2))
         return 2
