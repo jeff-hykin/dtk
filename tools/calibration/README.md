@@ -162,3 +162,8 @@ FOV starts must be between 90 and 210 degrees, with one outer iteration. Standal
 local refinement retains the original seed-relative domain unless explicitly opted
 in. An out-of-domain seed is rejected rather than silently clipped. This removes
 one artificial source of disagreement; it does not remove learned-depth bias.
+
+When both candidates contain mounting transforms, seed comparison also projects
+the same rig-frame points at 1, 3 and 10 metres. The full-rig comparison must pass
+in addition to intrinsic-ray agreement. This prevents identical intrinsics from
+hiding inconsistent translations or rotations in `--fit-extrinsics` runs.

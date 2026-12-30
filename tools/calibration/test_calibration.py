@@ -379,3 +379,14 @@ def test_common_domain_rejects_outside_seed_without_silent_clipping():
     k=K.copy();k[0,0]=k[1,1]=640/np.deg2rad(60)
     with pytest.raises(ValueError,match='silently clipped'):
         Geometry(k,np.zeros(4),np.eye(4),(480,640),common_domain=True)
+
+
+def test_stability_rejects_different_mounting_even_with_identical_intrinsics(tmp_path):
+    from calibration.stability import compare
+    a=dict(width=640,height=480,camera='camera',K=K.ravel().tolist(),D=D.tolist(),distortion_model='equidistant',T_camera_lidar=np.eye(4).tolist())
+    first=tmp_path/'a.json';second=tmp_path/'b.json';first.write_text(json.dumps(a))
+    a['T_camera_lidar'][0][3]=.1;second.write_text(json.dumps(a))
+    report=compare([first,second])
+    assert report['status']=='unstable'
+    assert report['comparisons'][0]['p95_pixels']<1e-6
+    assert report['comparisons'][0]['rig_projection'][0]['p95_pixels']>5

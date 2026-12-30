@@ -32,9 +32,27 @@ def compare(paths, threshold_px=5.0):
                 peripheral_p95_pixels=float(np.percentile(error[peripheral],95)),
                 common_support_fraction=float(inside.mean()), inverse_support_fraction=float((invertible & other_invertible).mean()),
                 consistent=bool(np.percentile(error,95)<=threshold_px and inside.mean()>=0.95)))
+            if 'T_camera_lidar' in a and 'T_camera_lidar' in b:
+                if a.get('point_frame') and b.get('point_frame') and a['point_frame']!=b['point_frame']:
+                    raise ValueError('Mounting comparison requires the same point-cloud frame')
+                delta=np.array(b['T_camera_lidar']) @ np.linalg.inv(np.array(a['T_camera_lidar']))
+                rig=[]
+                for distance in [1.,3.,10.]:
+                    xyz=distance*unit @ delta[:3,:3].T+delta[:3,3]
+                    pixels=project(xyz,kb,np.array(b['D']),b['distortion_model'])
+                    back,valid=rays(pixels,kb,np.array(b['D']),b['distortion_model'],return_valid=True)
+                    valid &= invertible & (np.linalg.norm(back-xyz/np.maximum(np.linalg.norm(xyz,axis=1)[:,None],1e-12),axis=1)<1e-5)
+                    valid &= (pixels[:,0]>=0)&(pixels[:,0]<w)&(pixels[:,1]>=0)&(pixels[:,1]<h)
+                    err=np.linalg.norm(pixels-uv,axis=1)
+                    rig.append(dict(range_m=distance,p95_pixels=float(np.percentile(err,95)),
+                                    median_pixels=float(np.median(err)),common_support_fraction=float(valid.mean()),
+                                    consistent=bool(np.percentile(err,95)<=threshold_px and valid.mean()>=.95)))
+                results[-1]['rig_projection']=rig
+                results[-1]['consistent'] &= all(item['consistent'] for item in rig)
+
     return dict(status='consistent' if all(r['consistent'] for r in results) else 'unstable',
                 threshold_pixels=threshold_px, comparisons=results,
-                note='Necessary repeatability check, not independent accuracy validation. Mounting excluded.')
+                note='Necessary repeatability check, not independent accuracy validation. When transforms exist, also compares full-rig projection at 1, 3 and 10 metres.')
 
 
 if __name__ == '__main__':
