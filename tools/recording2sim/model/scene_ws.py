@@ -25,6 +25,7 @@ usage (PY = the dimos venv's python; SCENE_WS_AGENT or --agent names you):
                      --dock-scene S --sky-scene S [--zone-size 50]
   scene_ws.py WS lease zone:B3 [--ttl 3600] | release NAME | leases | heartbeat
   scene_ws.py WS place obj0190 --by 0.2 0 | --xy X Y [--z Z]      rotate obj0190 --by 5 | --yaw 90
+  scene_ws.py WS apply-fit fit.usda   (the overs unclip_objects.py writes, composed onto each object's placement)
   scene_ws.py WS set-variant obj0190 --lod low | --asset car_suv_2     set-color obj0190 [--part body] R G B
   scene_ws.py WS add B3 --asset hydrant --at X Y [--yaw D] [--color R G B] | --usda obj.usda      remove obj0190
   scene_ws.py WS put sky my_sky.usda [--asset sky.hdr]    (owner layers made elsewhere)
@@ -926,6 +927,35 @@ def cmd_place(ws: WS, a, rotate: bool = False) -> None:
     detail = {"id": a.id, "zone": zone}
     v = ws.edit_layer(f"placement/{zone}.usda", "rotate" if rotate else "place", detail, edit)
     print(f"v{v} {'rotate' if rotate else 'place'} {a.id} ({zone}) {detail}")
+
+
+def cmd_apply_fit(ws: WS, a) -> None:
+    """Each object's world-frame fit from an unclip_objects.py layer, composed onto its placement, one edit per zone."""
+    from pxr import Gf, Sdf
+
+    fit = Sdf.Layer.FindOrOpen(str(a.layer))
+    things = fit.GetPrimAtPath(f"/{ROOT}/things") if fit else None
+    if things is None:
+        raise SystemExit(f"{a.layer} has no /{ROOT}/things overs")
+    by_zone: dict[str, list[tuple[str, object]]] = {}
+    for spec in things.nameChildren:
+        attr = spec.attributes.get("xformOp:transform:fit")
+        if attr is None or attr.default is None:
+            continue
+        name = spec.name
+        oid = "obj" + name.split("_obj")[-1] if "_obj" in name else name
+        by_zone.setdefault(ws.zone_of(oid), []).append((oid, Gf.Matrix4d(attr.default)))
+    for zone, fits in sorted(by_zone.items()):
+        def edit(layer, zone=zone, fits=fits):
+            for oid, fit_matrix in fits:
+                path = ws.prim(oid)
+                base, _ = current_matrix(ws, oid, zone)
+                spec = layer.GetPrimAtPath(path)
+                cur = spec.attributes.get("xformOp:transform").default if spec and spec.attributes.get("xformOp:transform") else None
+                set_matrix(layer, path, (Gf.Matrix4d(cur) if cur is not None else base) * fit_matrix)
+
+        v = ws.edit_layer(f"placement/{zone}.usda", "apply-fit", {"zone": zone, "ids": [o for o, _ in fits], "from": Path(a.layer).name}, edit)
+        print(f"v{v} apply-fit {zone}: {len(fits)} objects")
 
 
 def visuals_with_library(oid: str, ws: WS) -> list[tuple[str, str]]:
@@ -2074,6 +2104,8 @@ def main() -> None:
             s.add_argument("--z", type=float)
         else:
             g.add_argument("--yaw", type=float, help="absolute heading (deg, odom)")
+    s = sub.add_parser("apply-fit")
+    s.add_argument("layer", type=Path, help="a layer of xformOp:transform:fit overs (unclip_objects.py --out)")
     s = sub.add_parser("set-variant")
     s.add_argument("id")
     s.add_argument("--lod", choices=["low", "medium", "high"])
@@ -2159,6 +2191,8 @@ def main() -> None:
         cmd_place(ws, a)
     elif a.cmd == "rotate":
         cmd_place(ws, a, rotate=True)
+    elif a.cmd == "apply-fit":
+        cmd_apply_fit(ws, a)
     elif a.cmd == "set-variant":
         cmd_set_variant(ws, a)
     elif a.cmd == "set-color":
