@@ -194,6 +194,35 @@ def geometry_training_indices(limit):
     return [i for i in range(limit) if i % 4 != 3]
 
 
+def evidence_digest(pairs, observations):
+    """Fingerprint synchronized inputs and actual samples independent of solver start."""
+    digest = hashlib.sha256()
+    def add(value):
+        array = np.ascontiguousarray(value)
+        digest.update(str((array.shape, array.dtype.str)).encode("ascii"))
+        digest.update(memoryview(array).cast("B") if array.size else b"")
+    for pair in pairs:
+        for key in ("ts", "dt", "image", "points", "scan_origin", "scan_points", "scan_to_camera"):
+            if key in pair:
+                digest.update(key.encode("ascii"))
+                add(pair[key])
+    for obs in observations:
+        digest.update(obs.model.encode("ascii"))
+        for key in ("frame", "points", "depth", "valid", "rotation", "focal", "seed_K", "seed_D"):
+            if hasattr(obs, key):
+                digest.update(key.encode("ascii"))
+                add(getattr(obs, key))
+    return digest.hexdigest()
+
+
+def runtime_versions():
+    import scipy
+    import torch
+    import transformers
+    return dict(python=sys.version.split()[0], numpy=np.__version__, scipy=scipy.__version__,
+                opencv=cv2.__version__, torch=torch.__version__, transformers=transformers.__version__)
+
+
 def fit_failures(result):
     """Summarize the recorded failure causes without changing eligibility."""
     reasons = [msg for iteration in result["iterations"] for msg in iteration["warnings"]]
@@ -330,6 +359,7 @@ def main(argv=None):
             else:
                 result = json.loads(result_path.read_text())
                 runs[-1]["fit_failures"] = fit_failures(result)
+                runs[-1]["evidence_sha256"] = result["iterations"][0].get("evidence_sha256")
                 if result["status"] == "candidate" and code == 0:
                     candidates.append(str(result_path))
         from calibration.stability import compare
@@ -346,6 +376,10 @@ def main(argv=None):
         available = [run["result"] for run in runs if Path(run["result"]).is_file()]
         report["all_seed_stability"] = compare(available) if len(available) >= 2 else None
         if args.auto:
+            evidence = [run.get("evidence_sha256") for run in runs]
+            report["identical_depth_evidence"] = all(evidence) and len(set(evidence)) == 1
+            if not report["identical_depth_evidence"] and report["status"] == "unvalidated":
+                report.update(status="rejected", reason="FOV starts used different synchronized observations or depth samples")
             from calibration.edges import main as evaluate_edges, passes_boundary_check
             if available:
                 edge_dir = args.out / "validation"
@@ -511,6 +545,7 @@ def main(argv=None):
             obs = native_observations(pairs, sample_K, D, T, infer, args.points_per_tile)
         else:
             obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile, spatial_sampling=args.spatial_sampling)
+        evidence_sha256 = evidence_digest(pairs, obs)
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
@@ -613,6 +648,7 @@ def main(argv=None):
             if any(step["status"] != "consistent" for step in trajectory):
                 report["warnings"].append("Cumulative depth fits exceed the temporal projection stability limit")
                 report["status"] = "rejected"
+        report["evidence_sha256"] = evidence_sha256
         reports.append(report)
         print(json.dumps(report, indent=2), flush=True)
         if report["status"] == "rejected":
@@ -643,6 +679,7 @@ def main(argv=None):
                   distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
+                  runtime_versions=runtime_versions(),
                   native_depth=args.native_depth, native_sampling_fov=args.native_sampling_fov, fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
                   camera_frame=pairs[0]["camera_frame"], point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
                   map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],

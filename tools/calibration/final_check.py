@@ -59,6 +59,9 @@ def eligible(report):
                for key in ('K', 'D', 'T_camera_lidar')):
             raise ValueError("Final parameters differ from the last cumulative fit")
         candidates.append(c)
+    evidence = [c["iterations"][0].get("evidence_sha256") for c in candidates]
+    if not all(evidence) or len(set(evidence)) != 1:
+        raise ValueError("FOV starts must use identical synchronized observations and depth samples")
     return candidates
 
 

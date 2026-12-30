@@ -43,7 +43,7 @@ def fixture(tmp_path):
                                        sampled_timestamps=list(range(24, 30))),
                 held_out=dict(before=dict(median_relative_inverse_range_error=.2),
                               after=dict(median_relative_inverse_range_error=.1)),
-                iterations=[dict(warnings=[], cumulative_training_frames=[6, 12, 18])]))
+                iterations=[dict(warnings=[], evidence_sha256="a"*64, cumulative_training_frames=[6, 12, 18])]))
     pixels = np.array([[x, y] for y in (100, 200, 300) for x in (50, 80, 230, 270, 310, 350, 560, 590)])
     xyz = 3*rays(pixels, k, np.zeros(4), 'equidistant')
     fc.save(tmp_path/'points.json', dict(meta, xyz_m=xyz.tolist(), uv_px=pixels.tolist(),
@@ -123,7 +123,8 @@ def test_every_seed_must_pass_frozen_checks(tmp_path, monkeypatch, failure):
     assert len(json.loads((root/'evaluation.json').read_text())['scenes'][0]['checks']) == 2
 
 
-def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, monkeypatch):
+@pytest.mark.parametrize("same_evidence", [True, False])
+def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, monkeypatch, same_evidence):
     """Exercise CLI plumbing and actual edge/landmark scoring on synthetic data."""
     import cv2
     import shutil
@@ -131,6 +132,11 @@ def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, mo
     from calibration import edges
     args, _, pairs = fixture(tmp_path)
     out = tmp_path/'automatic'
+    if not same_evidence:
+        path = tmp_path / "172/calibration.json"
+        candidate = json.loads(path.read_text())
+        candidate["iterations"][0]["evidence_sha256"] = "b"*64
+        path.write_text(json.dumps(candidate))
     pixels = np.array([(x, y) for x in [66, 135, 215, 320, 415, 500, 574]
                       for y in [60, 140, 240, 340, 420]], float)
     k = np.array([[300., 0, 320], [0, 300., 240], [0, 0, 1.]])
@@ -162,7 +168,37 @@ def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, mo
     code = cli.main([str(args.recording), 'cam', '--auto', '--final-plan', str(args.final_plan),
                      '--out', str(out)])
     report = json.loads((out/'multistart.json').read_text())
+    assert report["identical_depth_evidence"] is same_evidence
+    if not same_evidence:
+        assert code == 2 and not report["accepted"]
+        assert not (out / "final").exists()
+        return
     assert code == 0 and report['accepted'], report.get('final_error')
     assert json.loads((out/'final/calibration.json').read_text())['accepted']
     for name in ('before_003.jpg', 'after_003.jpg', 'before_view_0.png', 'after_view_4.png'):
         assert (out/'final/scene_0'/name).stat().st_size > 0
+
+
+def test_different_seed_evidence_prevents_opening_final_scene(tmp_path):
+    _, report, _ = fixture(tmp_path)
+    path = tmp_path / "172/calibration.json"
+    c = json.loads(path.read_text())
+    c["iterations"][0]["evidence_sha256"] = "b" * 64
+    path.write_text(json.dumps(c))
+    with pytest.raises(ValueError, match="identical synchronized"):
+        fc.eligible(report)
+
+
+def test_evidence_digest_detects_changed_pixels_depth_and_points():
+    from data_calibrate import evidence_digest
+    from calibration.fit import NativeObservation
+    pair = dict(ts=1., dt=.01, image=np.zeros((20, 10, 3), np.uint8), points=np.eye(3))
+    obs = NativeObservation(np.eye(3), np.zeros((20, 10)), 0)
+    def fingerprint():
+        return evidence_digest([pair], [obs])
+    original = fingerprint()
+    for array in (pair["image"], pair["points"], obs.points, obs.depth):
+        array.flat[0] += 1
+        assert original != fingerprint()
+        array.flat[0] -= 1
+        assert original == fingerprint()
