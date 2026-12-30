@@ -1,24 +1,22 @@
 """Duplicates stacked on top of each other, found and removed: meshes inside a library model, or whole objects.
 
 meshes: faces of a model (the asset cache's ~/.cache/recording2sim/assets/<asset>/model*.usda) stacked on another
-mesh's faces: every spot of the face (its center and three points toward its corners) within --tol of another mesh's
-face in its plane, facing the same way or painted differently (the same panel twice: the renderer, drawing both sides
-of every face, shows shards of both; a face and its flipped back in one paint is a two-sided panel and stays). Of two
-stacked faces the one in the higher paint stays, by one order of the model's paints (so no panel ends up a patchwork):
-paints whose stacked faces mostly face out of the model (a shell's outer side) first, then named paints over a
-generic `material_N`, then the paint covering more of the model; the other is deleted (--fix), and a mesh left with
-no faces with it. A lower face only partly on a higher one (deleting it would leave a hole) is sunk --sink m (2 mm)
-into the model instead, under the paint it overlaps. Inner shells (a body modeled twice): a paint lying under
-another paint within --near (2 cm, nearly parallel) at least 3 times as often as the other way round is the inner
-one (glass, lights, chrome and mirrors never: a lens under its bezel is a part, not a copy); its faces with the outer
-paint over every spot go too. Each file is copied to ~/.cache/recording2sim/backups/<asset>/<time>/ before it changes (copy it back to undo). Then `scene_ws.py WS model-sync
-ASSET` puts it into a scene.
+mesh's faces: every spot of the face (its center and six points toward its corners and edges) within --tol of another
+mesh's face in its plane, facing the same way or painted differently (with --flipped, also a flipped back in the same
+paint). Glass, lights, chrome and mirrors are never touched. Of two stacked faces the one in the higher paint stays,
+by one order of the model's paints (no patchwork): paints whose stacked faces mostly face out of the model first, then
+named paints over a generic , then the paint covering more of the model. Inner shells (a body modeled
+twice): a paint lying under another within --near (2 cm) at least 3 times as often as the other way round loses too.
+A lower face wholly covered by faces that stay is deleted (--fix); one only partly covered is cut to what they leave
+uncovered (in its plane, retriangulated); a face that would open a hole is kept. Each file is copied to
+~/.cache/recording2sim/backups/<asset>/<time>/ first. Then , and  for each zone using it (the scene's paints and texture coordinates are made per mesh). Some downloaded
+models are past saving this way (car_pickup*: near-copies 1-3 mm apart): check a render, and swap the model if needed.
 
 things: two objects under <root>/things are duplicates when their collision hulls' boxes agree (centers within
 --object-tol m, sizes within 10%, headings within 10 deg). The lower id is kept, the other removed through
 `scene_ws.py WS remove` (--fix --ws WS).
 
-usage: remove_duplicates.py meshes ASSET... | --scene SCENE.usda [--class car]  [--tol 0.003] [--fix] [--json out.json]
+usage: remove_duplicates.py meshes ASSET... | --scene SCENE.usda [--class car]  [--tol 0.003] [--near 0.02] [--flipped] [--fix] [--json out.json]
        remove_duplicates.py things SCENE.usda [--class car] [--object-tol 0.3] [--fix --ws WS] [--json out.json]
 exit 1 when duplicates are found and not fixed.
 """
@@ -43,7 +41,8 @@ from unclip_objects import box_of_points, class_of  # noqa: E402
 
 ASSETS = Path(os.environ.get("RECORDING2SIM_ASSETS", Path.home() / ".cache" / "recording2sim" / "assets"))
 SEE_THROUGH = re.compile(r"glass|window|lens|light|lamp|chrome|mirror|clear|transparent", re.I)
-SPOTS = ((1 / 3, 1 / 3, 1 / 3), (2 / 3, 1 / 6, 1 / 6), (1 / 6, 2 / 3, 1 / 6), (1 / 6, 1 / 6, 2 / 3))
+FLIPPED_TOO = False
+SPOTS = ((1 / 3, 1 / 3, 1 / 3), (0.9, 0.05, 0.05), (0.05, 0.9, 0.05), (0.05, 0.05, 0.9), (0.5, 0.45, 0.05), (0.05, 0.5, 0.45), (0.45, 0.05, 0.5))
 
 
 def mesh_faces(prim, xc) -> tuple[np.ndarray, np.ndarray]:
@@ -66,12 +65,12 @@ def mesh_faces(prim, xc) -> tuple[np.ndarray, np.ndarray]:
     return p, t
 
 
-def stacked_faces(meshes: list[tuple[str, np.ndarray, np.ndarray]], mats: list[str], tol: float, rank) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:
+def stacked_faces(meshes: list[tuple[str, np.ndarray, np.ndarray]], mats: list[str], tol: float, rank) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray], object]:
     """Per mesh, the faces lying on another mesh's faces: every spot of the face (its center and three points toward its
     corners) within tol of another mesh's face in its plane, facing the same way or painted differently (a face and its
     flipped back in one paint is a two-sided panel). rank(stacked faces) gives one order of the meshes for the whole
 model; of two stacked faces the lower mesh's goes, so every panel resolves the same way (no patchwork). Returns, per
-mesh, the faces wholly on a higher one (to delete) and those partly on one (to sink: deleting them would leave a hole)."""
+mesh, the faces wholly on a higher one (to delete) and those partly on one (to clip), and the mesh order."""
     import trimesh
 
     offsets = np.cumsum([0] + [len(p) for _, p, _ in meshes])
@@ -83,7 +82,8 @@ mesh, the faces wholly on a higher one (to delete) and those partly on one (to s
     N, A = tm.face_normals, tm.area_faces
     paint = np.array([mats[k] for k in owner])
     tri = V[F]
-    live = A > 1e-10
+    clear = np.array([bool(SEE_THROUGH.search(m)) for m in mats])
+    live = (A > 1e-10) & ~clear[owner]
     partner = np.full(len(F), -1)
     covered = live.copy()
     touched = np.zeros(len(F), bool)
@@ -94,7 +94,7 @@ mesh, the faces wholly on a higher one (to delete) and those partly on one (to s
         loc, ray, hit = tm.ray.intersects_location(spot[rays] + N[rays] * h, -N[rays], multiple_hits=True)
         f = rays[ray]
         dot = np.einsum("nk,nk->n", N[f], N[hit])
-        good = (np.abs(np.linalg.norm(loc - spot[f], axis=1)) <= tol) & (owner[hit] != owner[f]) & (np.abs(dot) > 0.95) & ((dot > 0) | (paint[hit] != paint[f]))
+        good = (np.abs(np.linalg.norm(loc - spot[f], axis=1)) <= tol) & (owner[hit] != owner[f]) & ~clear[owner[hit]] & (np.abs(dot) > 0.95) & ((dot > 0) | (paint[hit] != paint[f]) | FLIPPED_TOO)
         ok = np.zeros(len(F), bool)
         ok[f[good]] = True
         touched |= ok
@@ -107,7 +107,7 @@ mesh, the faces wholly on a higher one (to delete) and those partly on one (to s
         a, b = int(owner[f]), int(owner[partner[f]])
         if order(a) < order(b):
             (gone if covered[f] else sunk).setdefault(a, []).append(int(local[f]))
-    return {k: np.unique(v) for k, v in gone.items()}, {k: np.unique(v) for k, v in sunk.items()}
+    return {k: np.unique(v) for k, v in gone.items()}, {k: np.unique(v) for k, v in sunk.items()}, order
 
 
 def shell_faces(meshes: list[tuple[str, np.ndarray, np.ndarray]], mats: list[str], near: float, center: np.ndarray) -> dict[int, np.ndarray]:
@@ -153,6 +153,149 @@ def shell_faces(meshes: list[tuple[str, np.ndarray, np.ndarray]], mats: list[str
         if (paint[f], paint[above[f]]) in inner:
             gone.setdefault(int(owner[f]), []).append(int(local[f]))
     return {k: np.unique(v) for k, v in gone.items()}
+
+
+def keep_covering(meshes, gone: dict[int, np.ndarray], partial: dict[int, np.ndarray], tol: float) -> tuple[dict[int, np.ndarray], set[tuple[int, int]]]:
+    """Faces to delete that the staying faces do not cover at every spot are kept after all, until none changes (no holes)."""
+    import trimesh
+
+    first = np.cumsum([0] + [len(t) for _, _, t in meshes])
+    tri = np.concatenate([p[t] for _, p, t in meshes])
+    owner = np.concatenate([np.full(len(t), k) for k, (_, _, t) in enumerate(meshes)])
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    out = np.zeros(len(tri), bool)
+    for k, v in gone.items():
+        out[first[k] + v] = True
+    cut = np.zeros(len(tri), bool)
+    for k, v in partial.items():
+        cut[first[k] + v] = True
+    while True:
+        whole = np.flatnonzero(~out & ~cut)
+        if not out.any() or not len(whole):
+            break
+        tm = trimesh.Trimesh(tri[whole].reshape(-1, 3), np.arange(3 * len(whole)).reshape(-1, 3), process=False)
+        test = np.flatnonzero(out)
+        ok = np.ones(len(test), bool)
+        for w in SPOTS:
+            spot = np.einsum("j,njk->nk", np.asarray(w), tri[test])
+            loc, ray, hit = tm.ray.intersects_location(spot + n[test] * 4 * tol, -n[test], multiple_hits=True)
+            near = np.abs(np.einsum("nk,nk->n", loc - spot[ray], n[test][ray])) <= tol
+            near &= owner[whole[hit]] != owner[test[ray]]
+            got = np.zeros(len(test), bool)
+            got[ray[near]] = True
+            ok &= got
+        if ok.all():
+            break
+        out[test[~ok]] = False
+    left = {}
+    for f in np.flatnonzero(out):
+        k = int(owner[f])
+        left.setdefault(k, []).append(int(f - first[k]))
+    return {k: np.asarray(v) for k, v in left.items()}, {(int(owner[f]), int(f - first[owner[f]])) for f in np.flatnonzero(~out & ~cut)}
+
+
+def clip_faces(meshes, mats: list[str], order, partial: dict[int, np.ndarray], tol: float, whole: set[tuple[int, int]]) -> dict[int, list]:
+    """Per mesh, each partly stacked face cut to what the staying higher faces in its plane leave uncovered."""
+    import shapely
+    from scipy.spatial import cKDTree
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    owner = np.concatenate([np.full(len(t), k) for k, (_, _, t) in enumerate(meshes)])
+    tri = np.concatenate([p[t] for _, p, t in meshes])
+    first = np.cumsum([0] + [len(t) for _, _, t in meshes])
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    c = tri.mean(axis=1)
+    reach = np.linalg.norm(tri - c[:, None], axis=2).max(axis=1)
+    tree = cKDTree(c)
+    rank = [order(k) for k in range(len(meshes))]
+    clear = np.array([bool(SEE_THROUGH.search(m)) for m in mats])
+    out = {}
+    for k, faces in partial.items():
+        for lf in faces:
+            f = first[k] + lf
+            a, e1 = tri[f, 0], tri[f, 1] - tri[f, 0]
+            e1 = e1 / max(np.linalg.norm(e1), 1e-12)
+            e2 = np.cross(n[f], e1)
+            flat = lambda pts: np.stack([(pts - a) @ e1, (pts - a) @ e2], axis=-1)
+            mine = Polygon(flat(tri[f]))
+            cover = []
+            for g in tree.query_ball_point(c[f], reach[f] + reach.max()):
+                if owner[g] == k or clear[owner[g]] or not rank[owner[g]] > rank[k] or (int(owner[g]), int(g - first[owner[g]])) not in whole:
+                    continue
+                d = float(n[f] @ n[g])
+                if abs(d) < 0.95 or abs(float(n[f] @ (c[g] - c[f]))) > 3 * tol or (d < 0 and mats[owner[g]] == mats[k] and not FLIPPED_TOO):
+                    continue
+                cover.append(Polygon(flat(tri[g])).buffer(0))
+            if not cover:
+                continue
+            left = mine.difference(unary_union(cover).buffer(1e-5))
+            pieces = []
+            if left.area > 1e-8:
+                T = np.array([[*q] for q in flat(tri[f])])
+                M = np.array([[T[0, 0], T[1, 0], T[2, 0]], [T[0, 1], T[1, 1], T[2, 1]], [1, 1, 1]])
+                Minv = np.linalg.inv(M)
+                for t in shapely.constrained_delaunay_triangles(left).geoms:
+                    xy = np.asarray(t.exterior.coords)[:3]
+                    w = (Minv @ np.vstack([xy.T, np.ones(3)])).T
+                    pts = w @ tri[f]
+                    if float(np.cross(pts[1] - pts[0], pts[2] - pts[0]) @ n[f]) < 0:
+                        pts, w = pts[::-1], w[::-1]
+                    pieces.append((pts, w))
+            out.setdefault(k, []).append((int(lf), pieces))
+    return out
+
+
+def apply_clips(prim, xc, clips: list) -> bool:
+    """A mesh with each clipped face replaced by its pieces (normals and vertex st by the old face's weights); False if empty."""
+    from pxr import UsdGeom, Vt
+
+    mesh = UsdGeom.Mesh(prim)
+    p = np.asarray(mesh.GetPointsAttr().Get(), float)
+    idx = np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), int).reshape(-1, 3)
+    if mesh.GetOrientationAttr().Get() == "leftHanded":
+        idx = idx[:, ::-1]
+    M = np.asarray(xc.GetLocalToWorldTransform(prim), float)
+    inv = np.linalg.inv(M[:3, :3])
+    vertex = {}
+    nrm = mesh.GetNormalsAttr().Get()
+    if nrm is not None and mesh.GetNormalsInterpolation() == "vertex":
+        vertex["normals"] = np.asarray(nrm, float)
+    for pv in UsdGeom.PrimvarsAPI(prim).GetPrimvars():
+        if pv.GetInterpolation() == "vertex" and not pv.IsIndexed() and pv.Get() is not None:
+            vertex[pv.GetPrimvarName()] = np.asarray(pv.Get(), float)
+    drop = np.zeros(len(idx), bool)
+    new_pts, new_tris, new_vals = [], [], {k: [] for k in vertex}
+    base = len(p)
+    for face, pieces in clips:
+        drop[face] = True
+        corners = idx[face]
+        for pts, w in pieces:
+            new_tris.append(base + len(new_pts) + np.arange(3))
+            new_pts.extend((pts - M[3, :3]) @ inv)
+            for name, vals in vertex.items():
+                new_vals[name].extend(w @ vals[corners])
+    keep = idx[~drop]
+    if not len(keep) and not new_tris:
+        return False
+    allt = np.vstack([keep] + ([np.array(new_tris)] if new_tris else []))
+    if mesh.GetOrientationAttr().Get() == "leftHanded":
+        allt = allt[:, ::-1]
+    allp = np.vstack([p] + ([np.array(new_pts)] if new_pts else []))
+    mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(allp.astype(np.float32)))
+    mesh.GetFaceVertexCountsAttr().Set([3] * len(allt))
+    mesh.GetFaceVertexIndicesAttr().Set(allt.ravel().tolist())
+    for name, vals in vertex.items():
+        full = np.vstack([vals] + ([np.array(new_vals[name])] if new_vals[name] else []))
+        if name == "normals":
+            full /= np.maximum(np.linalg.norm(full, axis=1, keepdims=True), 1e-12)
+            mesh.GetNormalsAttr().Set(Vt.Vec3fArray.FromNumpy(full.astype(np.float32)))
+        else:
+            pv = UsdGeom.PrimvarsAPI(prim).GetPrimvar(name)
+            pv.Set(type(pv.Get())(full.astype(np.float32).tolist()))
+    return True
 
 
 def face_frames(meshes) -> tuple[np.ndarray, np.ndarray]:
@@ -278,7 +421,7 @@ def cmd_meshes(args) -> int:
                 key = {m: (out[m] > 0, not re.fullmatch(r"material(_\d+)?", m.split("/")[-1]), cover[m]) for m in set(mats)}
                 return lambda k: (key[mats[k]], -k)
 
-            gone, sunk = stacked_faces(meshes, mats, args.tol, rank)
+            gone, sunk, order = stacked_faces(meshes, mats, args.tol, rank)
             if args.near > 0:
                 for k, v in shell_faces(meshes, mats, args.near, center).items():
                     gone[k] = np.union1d(gone.get(k, np.zeros(0, int)), v)
@@ -294,13 +437,22 @@ def cmd_meshes(args) -> int:
                 keep = ASSETS.parent / "backups" / asset / time.strftime("%Y%m%d-%H%M%S")
                 keep.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, keep / f.name)
-                for k, v in sunk.items():
-                    sink_faces(prims[k], v, args.sink, center, xc)
+                if args.sink > 0:
+                    for k, v in sunk.items():
+                        sink_faces(prims[k], v, args.sink, center, xc)
+                else:
+                    gone, whole = keep_covering(meshes, gone, sunk, args.tol)
+                    clips = clip_faces(meshes, mats, order, sunk, args.tol, whole)
+                    for k, cl in clips.items():
+                        whole = gone.pop(k, np.zeros(0, int))
+                        cl = [(fc, pc) for fc, pc in cl if fc not in set(whole.tolist())] + [(int(fc), []) for fc in whole]
+                        if not apply_clips(prims[k], xc, cl):
+                            stage.RemovePrim(meshes[k][0])
                 for k, v in gone.items():
                     if not drop_faces(prims[k], v):
                         stage.RemovePrim(meshes[k][0])
                 stage.GetRootLayer().Save()
-                print(f"  removed (original in {keep}); now `scene_ws.py WS model-sync {asset}`")
+                print(f"  removed (original in {keep}); now `scene_ws.py WS model-sync {asset}`, then `scene_ws.py WS looks zone_<Z>` for each zone using it")
             elif faces or sinking:
                 left += faces + sinking
     if args.json:
@@ -362,7 +514,8 @@ def main() -> None:
     m.add_argument("--class", dest="cls", default=None, help="with --scene: only objects of this class")
     m.add_argument("--tol", type=float, default=0.003, help="m two faces may be apart and still be one surface")
     m.add_argument("--near", type=float, default=0.02, help="m an inner shell may lie under the outer paint and go (0: exact stacks only)")
-    m.add_argument("--sink", type=float, default=0.002, help="m a partly stacked face of the lower paint moves into the model (deleting it would leave a hole)")
+    m.add_argument("--flipped", action="store_true", help="a face and its flipped back in one paint count as stacked too (an inward copy shades dark)")
+    m.add_argument("--sink", type=float, default=0.0, help="m a partly stacked face moves into the model; 0 (default): it is cut to the part nothing covers instead (a sunk face bakes dark)")
     m.add_argument("--fix", action="store_true", help="delete the stacked faces, in the asset cache")
     m.add_argument("--json", type=Path, default=None)
     t = sub.add_parser("things", help="whole objects placed on top of each other")
@@ -373,6 +526,8 @@ def main() -> None:
     t.add_argument("--ws", type=Path, default=None)
     t.add_argument("--json", type=Path, default=None)
     args = ap.parse_args()
+    global FLIPPED_TOO
+    FLIPPED_TOO = getattr(args, "flipped", False)
     sys.exit(cmd_meshes(args) if args.cmd == "meshes" else cmd_things(args))
 
 
