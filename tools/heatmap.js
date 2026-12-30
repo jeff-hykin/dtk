@@ -13,7 +13,7 @@
 import { Database } from "jsr:@db/sqlite@0.12"
 import { McapIndexedReader } from "https://esm.sh/@mcap/core@2.1.7"
 import { decompress as zstdDecompress } from "https://esm.sh/fzstd@0.1.1"
-import lz4 from "https://esm.sh/lz4js@0.2.0"
+import lz4 from "npm:lz4js@0.2.0"
 import { Command } from "https://esm.sh/jsr/@cliffy/command@1.2.1"
 import { Odometry } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/nav_msgs"
 import { PointCloud2 } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/sensor_msgs"

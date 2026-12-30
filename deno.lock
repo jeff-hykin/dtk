@@ -26,6 +26,7 @@
     "jsr:@std/streams@0.221": "0.221.0",
     "jsr:@std/text@~1.0.7": "1.0.18",
     "npm:@types/node@*": "24.2.0",
+    "npm:lz4js@0.2.0": "0.2.0",
     "npm:node-datachannel@0.29.0": "0.29.0",
     "npm:playwright-core@1.56.1": "1.56.1",
     "npm:werift@0.22.2": "0.22.2",
@@ -450,6 +451,9 @@
     "lodash@4.18.1": {
       "integrity": "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q=="
     },
+    "lz4js@0.2.0": {
+      "integrity": "sha512-gY2Ia9Lm7Ep8qMiuGRhvUq0Q7qUereeldZPP1PMEJxPtEWHJLqw9pgX68oHajBH0nzJK4MaZEA/YNV3jT8u8Bg=="
+    },
     "mediabunny@1.61.4": {
       "integrity": "sha512-gZPBi40ldiZGeU2DJxT/Q3hlNiaxfpwNYTfmi0Maq3SoBJT64+W+ySc0Z7t+2JUGxNbkXnLFrDkSS2OQuweOhA==",
       "dependencies": [
@@ -733,7 +737,6 @@
     "https://esm.sh/@foxglove/crc@^0.0.3?target=denonext": "https://esm.sh/@foxglove/crc@0.0.3?target=denonext",
     "https://esm.sh/@jsr/std__fmt@^1.0.10/colors?target=denonext": "https://esm.sh/jsr/@std/fmt@1.0.10/colors?target=denonext",
     "https://esm.sh/@jsr/std__text@^1.0.19/closest-string?target=denonext": "https://esm.sh/jsr/@std/text@1.0.19/closest-string?target=denonext",
-    "https://esm.sh/@types/lz4js@~0.2.2/index.d.ts": "https://esm.sh/@types/lz4js@0.2.2/index.d.ts",
     "https://esm.sh/@types/upng-js@~2.1.5/index.d.ts": "https://esm.sh/@types/upng-js@2.1.5/index.d.ts",
     "https://esm.sh/flatbuffers@^24.3.25?target=denonext": "https://esm.sh/flatbuffers@24.12.23?target=denonext",
     "https://esm.sh/gh/jeff-hykin/common_tree_sitter_languages@1.3.2.0/main/python.js": "https://esm.sh/gh/jeff-hykin/common_tree_sitter_languages@c37fc96/main/python",
@@ -797,6 +800,9 @@
     "https://esm.sh/@jsr/cliffy__internal@1.2.1/denonext/runtime/get-env.mjs": "86a06bbb0523edbbf66b07651ec1a420318f6ea515d82825c1b8a6f377eacb83",
     "https://esm.sh/@jsr/cliffy__internal@1.2.1/denonext/runtime/inspect.mjs": "014857f4fd256875a5f43c95ca1a405791a9b5ae70a75a6d5aa46c35a7d624b7",
     "https://esm.sh/@jsr/cliffy__table@1.2.1/denonext/cliffy__table.mjs": "7bc21c1588ca7d354f1a3aa1cada5ad9264aca63085c3a8177a99cded9b059da",
+    "https://esm.sh/@jsr/dimos__msgs@0.1.4/denonext/foxglove_msgs.mjs": "09423ba04f26f6219462312d0ca467998d2a0b7e553a910589cce0a0fbdb1064",
+    "https://esm.sh/@jsr/dimos__msgs@0.1.4/denonext/generated/builtin_interfaces/Duration.mjs": "6071b8dbdf39898af805768d01b526782838dd12c9f1bb82bffa64aaa3c1e369",
+    "https://esm.sh/@jsr/dimos__msgs@0.1.4/denonext/generated/builtin_interfaces/Time.mjs": "93510f3a3920c3c2978231f122e5cbbc44b8f2bc2df368e143f4cf4d8d0b40e6",
     "https://esm.sh/@jsr/dimos__msgs@0.1.4/denonext/generated/geometry_msgs/Point.mjs": "19978e44bb2055ea6c60addd61e93ccba06db2659f3d058f7de9105a5ef13075",
     "https://esm.sh/@jsr/dimos__msgs@0.1.4/denonext/generated/geometry_msgs/Point32.mjs": "626e33e8841a5640b7006de5d581c28faee7a2b13e87ab6d05355a2c2423f244",
     "https://esm.sh/@jsr/dimos__msgs@0.1.4/denonext/generated/geometry_msgs/Pose.mjs": "1765e4383c7a7d6416362349fb3f97865622d0974c3672bad338a215f3b13667",
@@ -842,6 +848,7 @@
     "https://esm.sh/jpeg-js@0.4.4": "42a7c0c44335295014457724ddd096d3bf93696ab24f52391aae8be50e4cb732",
     "https://esm.sh/jpeg-js@0.4.4/denonext/jpeg-js.mjs": "a17c0569461f12e5270b82d8ca4ecad2bec0e77e6575e737a8c09cf270a6e959",
     "https://esm.sh/jsr/@cliffy/command@1.2.1": "6de689897056d0d5d62e46d2030ecab7b61c67d4ecf44a6b13af4d2286614e80",
+    "https://esm.sh/jsr/@dimos/msgs@0.1.4/foxglove_msgs": "ca0542c7f2857716407d83008b0054bf2cb22ea77910eb74e7268e4a7efb6c3e",
     "https://esm.sh/jsr/@dimos/msgs@0.1.4/geometry_msgs": "5d741bcd341159fffbde61f448b897d1ea929d227a4ac7736c6df7c7ad061c8e",
     "https://esm.sh/jsr/@dimos/msgs@0.1.4/nav_msgs": "009a6dedde125dc58de3f6dfd49dfec1846402dd0acbaaacca913faf01c8e507",
     "https://esm.sh/jsr/@dimos/msgs@0.1.4/sensor_msgs": "9ada44a2e5baedf46a790c9636a6b79b15945ac71a53fe0eaef0947c0b3b6cb1",
@@ -849,8 +856,6 @@
     "https://esm.sh/jsr/@dimos/msgs@0.1.4/tf2_msgs": "027bae0482c07318cd56230b751b6ae88ea8d89c23430802137148fb12ff9b6c",
     "https://esm.sh/jsr/@std/fmt@1.0.10/colors?target=denonext": "14ab68c556901a7cc1dfaab25c08be40e7c144827ed06f4160a00b9b55d9fdab",
     "https://esm.sh/jsr/@std/text@1.0.19/closest-string?target=denonext": "36026ea1b45c038aae92586c0aab2bf760cb62af6af946345d8a014f939659f7",
-    "https://esm.sh/lz4js@0.2.0": "90670ea0386ea11dce46ab49576c60e262bcaab092891e8b0f0e77efceea6602",
-    "https://esm.sh/lz4js@0.2.0/denonext/lz4js.mjs": "017f730e959055807c8ba9933a91a8d316fbb0fa940d197646a900722fe699d6",
     "https://esm.sh/pako@1.0.11/denonext/pako.mjs": "4895feb3e2441ef725da4052a5dc93d219d065fef1decc4452bb9b7ee1477c0d",
     "https://esm.sh/pako@1.0.11?target=denonext": "bc43f66ed245d58d468bf9867b3e9080c5b0590b4c14038ea308954490e0b2ea",
     "https://esm.sh/tslib@2.8.1/denonext/tslib.mjs": "c38da5dd6da6281964435002ce204cd586634fe3bdfb24a0ee116f48cf3292e9",

@@ -15,7 +15,7 @@
 // Depth is never put through jpeg: a 16-bit stream asked for jpeg is kept.
 
 import { Database } from "jsr:@db/sqlite@0.12"
-import lz4 from "https://esm.sh/lz4js@0.2.0"
+import lz4 from "npm:lz4js@0.2.0"
 import { CompressedImage, Image } from "https://esm.sh/jsr/@dimos/msgs@0.1.4/sensor_msgs"
 import {
     codecOf,

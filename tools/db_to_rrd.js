@@ -1,7 +1,7 @@
 #!/usr/bin/env -S deno run --allow-read --allow-write --allow-net --allow-env --allow-ffi --allow-run --unstable-ffi
 
 import * as Arrow from "https://esm.sh/apache-arrow@18.1.0"
-import lz4 from "https://esm.sh/lz4js@0.2.0"
+import lz4 from "npm:lz4js@0.2.0"
 import { compressRawBlock } from "./image_recode/lz4_frame.js"
 import { sensor_msgs, nav_msgs, geometry_msgs } from "jsr:@dimos/msgs"
 
