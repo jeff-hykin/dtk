@@ -142,9 +142,9 @@ export const tools = [
     {
         name: "to_video",
         kind: "deno",
-        description: "Turn an image stream in a memory2 recording into an mp4",
+        description: "Turn an image or video stream in a memory2 .db or an .mcap into an mp4 (h264/h265/av1 copied, not re-encoded)",
         entry: "tools/to_video.js",
-        formats: ["db"],
+        formats: ["db", "mcap"],
         permissions: [...denoRecordingPermissions, "--allow-run"],
     },
     {

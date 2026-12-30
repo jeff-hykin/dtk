@@ -38,7 +38,7 @@ Everything after the tool name is handed to the tool untouched.
 | `r2s` | Run a recording2sim script (recording -> USD sim scene): `dtk r2s <group>/<script> [args]`, `dtk r2s --list` (needs a dimos checkout with sim2 and pxr, trimesh, mujoco in its .venv) |
 | `urdf_to_usd` | Turn URDFs/xacros (or a dimos RobotModel call) into dimos skeleton USDs, every mesh once in a shared `meshes.usdc` (needs a dimos checkout) |
 | `heatmap` | Top-down render of a recording: the finished global_map by default (or a scan stream placed through tf), with the trajectory over it |
-| `to_video` | Turn an image stream in a memory2 recording into an mp4 |
+| `to_video` | Turn an image or video stream in a .db or .mcap into an mp4 (h264/h265/av1 copied, not re-encoded) |
 | `markup_image` | Boxes, labeled boxes, captions, points, circles, arrows or any SVG over an image, in image pixels (SVG viewBox = 0 0 W H); `concat` / `grid` / `sheet` (JSON) make comparison sheets with caption bars, row titles, a title, and per-tile markup in each image's own pixels; `batch` runs many jobs in one process. Deno + resvg + Skia, no python; macOS, x86_64 Linux, aarch64 Linux (glibc ≥ 2.29; the Skia library is our own build, fetched on first use) |
 | `db_to_mcap` | Convert a memory2 `.db` into a ROS 2 `.mcap` (needs a dimos checkout and `uv`) |
 | `mcap_to_db` | Copy ROS 2 topics out of an `.mcap` into a memory2 `.db`, re-encoded as LCM |
@@ -197,7 +197,7 @@ dtk data heatmap <recording> [out.png]
 dtk data to_rrd <recording>              # cached, and opened in rerun
 dtk data to_mcap <recording.db>
 dtk data to_db <recording.mcap>
-dtk data to_video <recording.db> <stream>
+dtk data to_video <recording> <stream>    # .db or .mcap; h264/h265/av1 copied, not re-encoded
 dtk data lcm_to_cdr <recording.mcap>
 dtk data check <recording.mcap>
 
