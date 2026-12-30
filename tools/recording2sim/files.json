@@ -84,6 +84,7 @@
     "tools/recording2sim/model/test_weather_hatch_preview.py",
     "tools/recording2sim/model/test_weather_model.py",
     "tools/recording2sim/model/transient.py",
+    "tools/recording2sim/model/unclip_objects.py",
     "tools/recording2sim/model/vehicle_passes.py",
     "tools/recording2sim/model/vehicle_space.py",
     "tools/recording2sim/model/weather_hatch_preview.py",
