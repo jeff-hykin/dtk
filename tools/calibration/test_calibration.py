@@ -466,3 +466,26 @@ def test_native_inverse_z_matches_lidar_inverse_range():
     predicted, cosine, inverse_range, outside = obs.values(k, np.zeros(5), np.eye(4))
     np.testing.assert_allclose(predicted*cosine, inverse_range)
     np.testing.assert_array_equal(outside, 0.)
+
+
+def test_livox_offsets_follow_named_field_and_xyz_filter():
+    dtype = np.dtype([("x","<f4"),("y","<f4"),("z","<f4"),("intensity","<f4"),("offset_time","<u4")])
+    data = np.zeros(3,dtype=dtype)
+    data["x"] = [1,np.nan,3]
+    data["offset_time"] = [0,123,40000000]
+    fields = [NS(name=n, offset=dtype.fields[n][1], count=1, datatype=6 if n=="offset_time" else 7) for n in dtype.names]
+    msg = NS(height=1,width=3,is_bigendian=False,point_step=20,row_step=64,
+             fields=fields,data=data.tobytes()+bytes(4))
+    xyz, offsets = points(msg,with_offsets=True)
+    np.testing.assert_array_equal(xyz[:,0],[1,3])
+    np.testing.assert_array_equal(offsets,[0,40000000])
+
+
+def test_legacy_r1_camera_info_preserves_rational_denominator():
+    coeffs = [.02, -.01, .001, -.002, .004, .01, .005, -.003]
+    info = NS(K=K.ravel(), D=coeffs, distortion_model='plumb_bob', height=480, width=640)
+    _, d, transform, model = initial_calibration(None, info, (480,640), {},
+                                                dict(scan_to_camera=np.eye(4)), False)
+    assert model == 'rational_polynomial'
+    np.testing.assert_array_equal(d, coeffs)
+    np.testing.assert_array_equal(transform, np.eye(4))

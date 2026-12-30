@@ -69,10 +69,13 @@ def initial_calibration(initial, info, shape, edges, pair, resize, fov=None, tra
                          "distortion_model and optionally T_camera_lidar (4x4, optical axes).")
     K, D = np.array(seed["K"], float).reshape(3, 3), np.array(seed["D"], float).ravel()
     model = seed["distortion_model"]
-    if model not in ("equidistant", "plumb_bob"):
+    # Legacy R1 CameraInfo labels the eight OpenCV rational coefficients plumb_bob.
+    if info is not None and not initial and fov is None and model == "plumb_bob" and len(D) == 8:
+        model = "rational_polynomial"
+    if model not in ("equidistant", "plumb_bob", "rational_polynomial"):
         raise ValueError("Supported distortion_model values: equidistant (fisheye), plumb_bob")
-    if len(D) != (4 if model == "equidistant" else 5):
-        raise ValueError("equidistant needs 4 coefficients; plumb_bob needs 5")
+    if len(D) != {"equidistant":4, "plumb_bob":5, "rational_polynomial":8}[model]:
+        raise ValueError("Expected 4 equidistant, 5 plumb_bob or 8 rational_polynomial coefficients")
     if (seed["height"], seed["width"]) != (h, w):
         if not resize:
             raise ValueError(f"Seed is {seed['width']}x{seed['height']}, stream is {w}x{h}. "
@@ -81,7 +84,11 @@ def initial_calibration(initial, info, shape, edges, pair, resize, fov=None, tra
         K[1] *= h / seed["height"]
     if transform:
         seed["T_camera_lidar"] = json.loads(Path(transform).read_text())["T_camera_lidar"]
-    if "T_camera_lidar" in seed:
+    if "scan_to_camera" in pair:
+        if "T_camera_lidar" in seed:
+            raise ValueError("Articulated TF supplies the mounting transform")
+        T = np.eye(4)
+    elif "T_camera_lidar" in seed:
         T = np.array(seed["T_camera_lidar"], float).reshape(4, 4)
     else:
         if not pair["camera_frame"] or not pair["lidar_frame"]:
@@ -138,6 +145,11 @@ def parser():
     p.add_argument("--tag-survey", type=Path, help="Match AprilTag 36h11 image corners to surveyed XYZ coordinates from stationary captures")
     p.add_argument("--landmarks", type=Path, help="Measured training correspondences JSON for fisheye refinement")
     p.add_argument("--comparison-window", type=float, nargs=2, metavar=("START","SECONDS"), help="Require improvement over the seed on a disjoint time window")
+    p.add_argument("--optical-frame", help="Recorded TF optical frame for articulated alignment when the image header uses a stream alias")
+    p.add_argument("--info-topic", help="Explicit CameraInfo stream when legacy frame IDs are empty")
+    p.add_argument("--scan-arrival-latency", type=float, help="Legacy Livox uptime clock: estimated scan end is MCAP log time minus this many seconds")
+    p.add_argument("--livox-deskew", action="store_true", help="Aggregate timed Livox returns around exposure, using nanoseconds after sensor scan-start stamp and 2 ms pose bins")
+    p.add_argument("--articulated-reference", help="Continuous reference TF frame; asserts image frame uses optical axes and aligns each scan at its timestamp to the moving camera at exposure")
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
@@ -173,6 +185,8 @@ def main(argv=None):
             p.error("Invalid comparison window")
         if start < args.start + args.seconds and start + seconds > args.start:
             p.error("Comparison window overlaps requested recording window")
+    if args.articulated_reference and (args.fit_extrinsics or args.transform or args.auto):
+        p.error("Articulated alignment currently supports fixed recorded mounting and single-camera fits without --auto")
     if args.tag_survey and args.landmarks:
         p.error("Choose one landmark input")
     if args.frames is None:
@@ -276,7 +290,7 @@ def main(argv=None):
     if args.frames < 6 or args.seconds <= 0 or args.start < 0 or args.max_dt <= 0 or args.iterations < 1 or args.max_nfev < 1 or args.points_per_tile < 80 or args.tile_size < 128:
         p.error("Need frames>=6, seconds/max-dt/iterations/max-nfev>0, start>=0, points-per-tile>=80, tile-size>=128")
     pairs, edges, info, camera, lidar = read_recording(args.recording, args.camera, args.lidar,
-        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock, motion_compensate=args.motion_compensate, map_body_frame=args.map_body_frame)
+        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock, motion_compensate=args.motion_compensate, map_body_frame=args.map_body_frame, articulated_reference=args.articulated_reference, deskew=args.livox_deskew, scan_latency=args.scan_arrival_latency, optical_frame=args.optical_frame, info_topic=args.info_topic)
     h, w = pairs[0]["image"].shape[:2]
     if args.map_body_frame:
         print(f"{camera}: {w}x{h}, {len(pairs)} images aligned to {lidar} through TF (localization unverified)", flush=True)
@@ -321,7 +335,7 @@ def main(argv=None):
             rect_K = np.array([[focal,0,(w-1)/2],[0,focal,(h-1)/2],[0,0,1]])
             rect_D = np.zeros(4)
         if args.native_depth:
-            if model != "plumb_bob" or args.rectify_fov or args.spatial_sampling:
+            if model == "equidistant" or args.rectify_fov or args.spatial_sampling:
                 raise ValueError("Native-image depth requires pinhole geometry without tile options")
             from calibration.fit import native_observations
             obs = native_observations(pairs, K, D, T, infer, args.points_per_tile)
@@ -381,9 +395,9 @@ def main(argv=None):
     motion_warning = None
     if args.map_body_frame:
         motion_warning = "Static-map localization accuracy has not been independently validated"
-    elif len(motion_values) < len(pairs)*.8:
+    elif not args.articulated_reference and len(motion_values) < len(pairs)*.8:
         motion_warning = "Insufficient odometry coverage to assess synchronization motion error"
-    elif not args.motion_compensate and np.percentile(motion_values,95) > 5:
+    elif not args.articulated_reference and not args.motion_compensate and np.percentile(motion_values,95) > 5:
         motion_warning = "Estimated synchronization motion displacement exceeds 5 pixels; compensate motion or use a slower/static window"
     if motion_warning:
         status = "rejected"
@@ -395,11 +409,12 @@ def main(argv=None):
                   point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
                   map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],
                                       T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,
-                  clock=args.clock, motion_compensated=args.motion_compensate, max_dt_seconds=max(abs(p["dt"]) for p in pairs),
+                  scan_arrival_latency=args.scan_arrival_latency, livox_deskew=args.livox_deskew, articulated_reference=args.articulated_reference, scan_alignment=[dict(timestamp=p["ts"], cloud_timestamp=None if args.livox_deskew else p["ts"]+p["dt"], source=p["source_frame"], transform=p["scan_to_camera"]) for p in pairs] if args.articulated_reference else None,
+                  clock=args.clock, motion_compensated=bool(args.motion_compensate or args.articulated_reference), max_dt_seconds=max(abs(p["dt"]) for p in pairs),
                   sampled_timestamps=[p["ts"] for p in pairs], iterations=reports, held_out=final_comparison,
                   limitations=["Local refinement around seed; learned depth bias can mimic distortion.",
                                "Held-out depth agreement is not independent geometric ground truth.",
-                               "No per-point scan deskew; optional rigid-cloud motion compensation assumes a static scene.",
+                               "Timed Livox returns use 2 ms pose bins; moving objects remain uncompensated." if args.livox_deskew else "Rigid-cloud compensation does not deskew individual returns.",
                                "k3/k4 (fisheye) and tangential/k3 (pinhole) remain fixed to seed.",
                                "Review overlays and check independent geometric measurements before deployment."])
     if args.comparison_window:
@@ -408,7 +423,7 @@ def main(argv=None):
         try:
             check, *_ = read_recording(args.recording, camera, lidar, start=start, seconds=seconds,
                 frames=args.frames, clock=args.clock, tolerance=args.max_dt,
-                motion_compensate=args.motion_compensate, map_body_frame=args.map_body_frame)
+                motion_compensate=args.motion_compensate, map_body_frame=args.map_body_frame, articulated_reference=args.articulated_reference, deskew=args.livox_deskew, scan_latency=args.scan_arrival_latency, optical_frame=args.optical_frame, info_topic=args.info_topic)
             if any(p["image"].shape[:2] != (h,w) or p["lidar_frame"] != result["point_frame"]
                    or p["camera_frame"] != pairs[0]["camera_frame"] for p in check):
                 raise ValueError("Comparison stream geometry differs from fitting window")

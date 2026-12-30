@@ -183,3 +183,17 @@ Freeze the candidate before inspecting independent target captures. Run `dtk dat
 Auto mode also compares each fitted projection with its own starting projection on the second half of the requested window. For a CameraInfo-initialized run use `--comparison-window START SECONDS` to specify a disjoint interval. The comparison scores identical LiDAR returns visible to both models. It requires at least six scoreable frames, a lower median frame distance, and improvement on a majority of scored frames. Failure rejects the candidate. Passing measures improvement relative to the seed; independent absolute accuracy and peripheral coverage still need verification.
 
 For pinhole recordings, --native-depth infers depth once per native camera image and refines the calibration against synchronized LiDAR. Tested experimentally with injected focal, principal point, and radial distortion errors. Fisheye recordings still require perspective tiles.
+
+### Articulated R1 head and timed Livox returns
+
+Use the recorded optical camera frame and a continuous reference shared by the camera and scanner. For the October R1 controller recording:
+
+```sh
+dtk data calibrate controller_1792018874.mcap /head_left_color --lidar /lidar_raw \
+  --articulated-reference odom --livox-deskew --native-depth \
+  --start 20 --seconds 10 --frames 24 --comparison-window 32 10 --out left_calibration
+```
+
+Deskew reads the named uint32 offset_time field in nanoseconds. It selects individual returns within --max-dt of exposure across overlapping scans and evaluates the recorded LiDAR pose in 2 ms bins. The head pose is evaluated at exposure time. Each bin represents at most 1 ms of timing approximation. The output records per-exposure transforms and treats the point frame as the camera optical frame after alignment. The identity mounting matrix in this representation is not a static physical head-to-LiDAR mounting.
+
+For a legacy uptime-clock recording, use --scan-arrival-latency only when its arrival-to-scan-end delay is known or explicitly estimated. The earlier stereo workflow used 0.05 s. Override header aliases with --optical-frame camera_head_left_link and select --info-topic /head_left_info if CameraInfo has no frame ID. Check the corresponding right-eye names separately. Bias in the latency estimate and moving scene objects can still bias the result.

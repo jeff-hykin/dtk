@@ -67,23 +67,26 @@ def image(msg):
     return cv2.cvtColor(result, conversions[encoding]) if encoding in conversions else result.copy()
 
 
-def points(msg, with_intensity=False):
+def points(msg, with_intensity=False, with_offsets=False):
     fields = {f.name: f for f in msg.fields}
     endian = ">" if msg.is_bigendian else "<"
     types = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"}
     columns = []
-    for axis in (("x","y","z","intensity") if with_intensity else ("x","y","z")):
+    names = ["x","y","z"] + (["intensity"] if with_intensity else []) + (["offset_time"] if with_offsets else [])
+    for axis in names:
         f = fields.get(axis)
         if f is None or f.datatype not in types or f.count != 1:
             raise ValueError(f"PointCloud2 needs scalar field {axis}")
+        if axis == "offset_time" and f.datatype != 6:
+            raise ValueError("Expected Livox uint32 nanosecond offset_time")
         col = np.ndarray((msg.height, msg.width), dtype=endian + types[f.datatype],
                          buffer=bytes(msg.data), offset=f.offset,
                          strides=(msg.row_step, msg.point_step))
         columns.append(col.ravel())
     xyz = np.column_stack(columns[:3]).astype(float)
     valid = np.isfinite(xyz).all(axis=1) & (np.linalg.norm(xyz, axis=1) > 0.1)
-    if with_intensity:
-        return xyz[valid], columns[3][valid]
+    if with_intensity or with_offsets:
+        return (xyz[valid], *(col[valid] for col in columns[3:]))
     return xyz[valid]
 
 
@@ -118,16 +121,20 @@ def resolve_tf(edges, source, target):
                      "(camera optical axes: right, down, forward). World-frame clouds need motion compensation first.")
 
 
+class PoseCoverageError(ValueError):
+    """The recorded poses do not bracket a required timestamp."""
+
+
 def interpolate_pose(history, timestamp, max_gap=.25):
     times = [item[0] for item in history]
     index = bisect_left(times, timestamp)
     if index < len(times) and times[index] == timestamp:
         return history[index][1].copy()
     if index == 0 or index == len(times):
-        raise ValueError("Motion compensation would require pose extrapolation")
+        raise PoseCoverageError("Motion compensation would require pose extrapolation")
     ta, A = history[index-1]; tb, B = history[index]
     if tb-ta > max_gap or tb<=ta:
-        raise ValueError("Motion compensation pose gap exceeds limit")
+        raise PoseCoverageError("Motion compensation pose gap exceeds limit")
     fraction = (timestamp-ta)/(tb-ta)
     T = np.eye(4)
     T[:3,:3] = Slerp([ta,tb],Rotation.from_matrix(np.stack([A[:3,:3],B[:3,:3]])))([timestamp]).as_matrix()[0]
@@ -171,7 +178,13 @@ def resolve_tf_at(edges, history, source, target, timestamp):
     raise ValueError(f"No TF path {source!r} -> {target!r}")
 
 
-def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False, map_body_frame=None, with_intensity=False):
+def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False, map_body_frame=None, with_intensity=False, articulated_reference=None, deskew=False, scan_latency=None, optical_frame=None, info_topic=None):
+    if scan_latency is not None and (not deskew or not np.isfinite(scan_latency) or scan_latency < 0):
+        raise ValueError("Scan arrival latency must be nonnegative and requires Livox deskew")
+    if deskew and (not articulated_reference or clock != "sensor" or with_intensity):
+        raise ValueError("Livox deskew needs sensor-clock scan-start stamps and an articulated reference")
+    if articulated_reference and (map_body_frame or motion_compensate):
+        raise ValueError("Articulated TF alignment requires a live scan and replaces rigid compensation")
     if map_body_frame and with_intensity:
         raise ValueError("Intensity sampling requires live scans")
     if map_body_frame and motion_compensate:
@@ -204,6 +217,7 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                         for c in channels.values() if c.topic == lidar)
             if count != 1:
                 raise ValueError("Static-map mode requires exactly one map message in the recording")
+        scan_ends = {}
         map_points = None
         t0 = summary.statistics.message_start_time + int(start * 1e9)
         end = min(t0 + int(seconds * 1e9), summary.statistics.message_end_time + 1)
@@ -219,7 +233,7 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
         topics = [camera, lidar] + [t for t, k in kinds.items() if k in ("TFMessage", "CameraInfo")]
         # Include earlier TF and CameraInfo, which may only be published once.
         # A pose bracketing the last in-window sample can arrive just after end.
-        pose_end = end + int(1e9) if motion_compensate or map_body_frame else end
+        pose_end = end + int(1e9) if motion_compensate or map_body_frame or articulated_reference else end
         for schema, channel, message in reader.iter_messages(topics=topics, end_time=pose_end):
             k = kinds[channel.topic]
             if message.log_time >= end and k != "TFMessage":
@@ -259,7 +273,16 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 cameras.append((stamp(obj, message.log_time, clock), message.log_time, image(obj), obj.header.frame_id))
                 next_frame = message.log_time + step
             elif channel.topic == lidar:
-                clouds.append((stamp(obj, message.log_time, clock), message.log_time, obj.header.frame_id))
+                scan_start = stamp(obj, message.log_time, clock) if scan_latency is None else message.log_time/1e9-scan_latency
+                if deskew:
+                    # Obtain scan extent from the declared field, including padded rows.
+                    _, offsets = points(obj, with_offsets=True)
+                    if len(offsets):
+                        duration = float(offsets.max())*1e-9
+                        if scan_latency is not None:
+                            scan_start -= duration
+                        scan_ends[message.log_time] = scan_start + duration
+                clouds.append((scan_start, message.log_time, obj.header.frame_id))
                 if map_body_frame:
                     map_points = points(obj)
                     # Fixed metric voxel sampling bounds memory without choosing geometry by a seed.
@@ -276,7 +299,8 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                     if not values or (len(values) == 1 and not np.allclose(values[0], matrix, atol=1e-6)):
                         values.append(matrix)
             elif k == "CameraInfo":
-                infos.append(obj)
+                if info_topic is None or channel.topic.strip("/") == info_topic.strip("/"):
+                    infos.append(obj)
         if not cameras or not clouds:
             raise ValueError("No camera/LiDAR messages in selected window")
         if map_body_frame:
@@ -298,12 +322,20 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 raise ValueError("Camera resolution or frame changes within window")
             # Require a constant mounting transform independently of map localization.
             resolve_tf(edges, map_body_frame, paired[0]["camera_frame"])
-            matching = [i for i in infos if i.header.frame_id == paired[0]["camera_frame"]]
+            matching = [i for i in infos if info_topic is not None or i.header.frame_id == paired[0]["camera_frame"]]
             return paired, edges, matching[-1] if matching else None, camera, lidar
         clouds.sort()
         times = [c[0] for c in clouds]
         paired = []
         for ts, logged, bgr, frame in cameras:
+            if deskew:
+                nearby = [c for c in clouds if c[0] <= ts+tolerance and scan_ends.get(c[1], -np.inf) >= ts-tolerance]
+                if nearby:
+                    if len({c[2] for c in nearby}) != 1:
+                        raise ValueError("LiDAR frame changes inside an exposure window")
+                    paired.append(dict(ts=ts, image=bgr, camera_frame=frame, lidar_frame=nearby[0][2],
+                                       scans=nearby, dt=0.))
+                continue
             i = bisect_left(times, ts)
             options = [j for j in (i-1, i) if 0 <= j < len(clouds)]
             j = min(options, key=lambda x: abs(times[x] - ts))
@@ -312,18 +344,59 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                                    cloud_log=clouds[j][1], dt=times[j]-ts))
         if len(paired) < 6:
             raise ValueError(f"Only {len(paired)} synchronized pairs (need >=6). Check sensor clocks, window and --max-dt.")
-        wanted = {p["cloud_log"] for p in paired}
+        wanted = ({c[1] for p in paired for c in p["scans"]} if deskew else {p["cloud_log"] for p in paired})
         decoded = {}
         file.seek(0)
         for schema, channel, msg in make_reader(file).iter_messages(topics=[lidar], start_time=t0, end_time=end):
             if msg.log_time in wanted:
-                decoded[msg.log_time] = points(decoder.decode(schema, channel, msg), with_intensity)
+                decoded[msg.log_time] = points(decoder.decode(schema, channel, msg), with_intensity, deskew)
         for p in paired:
+            if deskew:
+                try:
+                    source = p["lidar_frame"]
+                    at_image = resolve_tf_at(edges, tf_history, articulated_reference, optical_frame or p["camera_frame"], p["ts"])
+                    lidar_at_image = resolve_tf_at(edges, tf_history, source, articulated_reference, p["ts"])
+                    aligned = []
+                    max_dt = 0.
+                    for scan_ts, logged, _ in p.pop("scans"):
+                        xyz, offsets = decoded[logged]
+                        dt = (scan_ts-p["ts"]) + offsets.astype(float)*1e-9
+                        keep = np.abs(dt) <= tolerance
+                        xyz, dt = xyz[keep], dt[keep]
+                        bins = np.floor(dt/.002).astype(int)
+                        for slot in np.unique(bins):
+                            mask = bins == slot
+                            relative_times = dt[mask]
+                            mid = (relative_times.min()+relative_times.max())*.5
+                            pose = resolve_tf_at(edges, tf_history, source, articulated_reference, p["ts"]+mid)
+                            transform = at_image @ pose
+                            aligned.append(xyz[mask] @ transform[:3,:3].T + transform[:3,3])
+                            max_dt = max(max_dt, np.abs(relative_times).max())
+                    if not aligned:
+                        continue
+                    p["points"] = np.concatenate(aligned)
+                    mount = at_image @ lidar_at_image
+                    p.update(scan_points=(p["points"]-mount[:3,3]) @ mount[:3,:3], scan_to_camera=mount.tolist(),
+                             source_frame=source, lidar_frame=optical_frame or p["camera_frame"], dt=max_dt,
+                             motion_compensated=True, motion_estimates=[], deskewed=True)
+                except PoseCoverageError:
+                    continue
+                continue
             cloud = decoded[p.pop("cloud_log")]
             if with_intensity:
                 p["points"], p["intensity"] = cloud
             else:
                 p["points"] = cloud
+            if articulated_reference:
+                source = p["lidar_frame"]
+                scan_pose = resolve_tf_at(edges, tf_history, source, articulated_reference, p["ts"]+p["dt"])
+                camera_pose = resolve_tf_at(edges, tf_history, articulated_reference, optical_frame or p["camera_frame"], p["ts"])
+                alignment = camera_pose @ scan_pose
+                p["scan_points"] = p["points"]
+                p["points"] = p["points"] @ alignment[:3,:3].T + alignment[:3,3]
+                p.update(lidar_frame=optical_frame or p["camera_frame"], source_frame=source,
+                         scan_to_camera=alignment.tolist(), motion_compensated=True, motion_estimates=[])
+                continue
             motion = []
             corrections = []
             for key, history in tf_history.items():
@@ -356,9 +429,13 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 correction = corrections[0]
                 p["points"] = p["points"] @ correction[:3,:3].T + correction[:3,3]
                 p["motion_compensated"] = True
+        if deskew:
+            paired = [p for p in paired if p.get("deskewed")]
+            if len(paired)<6:
+                raise ValueError("Too few exposures with timed Livox returns")
         if len({p["image"].shape for p in paired}) != 1:
             raise ValueError("Camera resolution changes within window")
         if len({(p["camera_frame"], p["lidar_frame"]) for p in paired}) != 1:
             raise ValueError("Sensor frame IDs change within window")
-        matching = [i for i in infos if i.header.frame_id == paired[0]["camera_frame"]]
+        matching = [i for i in infos if info_topic is not None or i.header.frame_id == paired[0]["camera_frame"]]
         return paired, edges, matching[-1] if matching else None, camera, lidar

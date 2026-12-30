@@ -76,7 +76,10 @@ def score(points, bgr, calibration):
 def compare_baseline(pairs, baseline, candidate):
     rows = []
     for pair in pairs:
-        boundary = range_edges(pair['points'])
+        if "scan_to_camera" in pair:
+            boundary = transformed(range_edges(pair["scan_points"]), np.asarray(pair["scan_to_camera"]))
+        else:
+            boundary = range_edges(pair['points'])
         image = pair['image']
         shared = (project_visible(boundary, image.shape, baseline)[1] &
                   project_visible(boundary, image.shape, candidate)[1])
