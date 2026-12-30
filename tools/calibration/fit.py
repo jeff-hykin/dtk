@@ -247,7 +247,10 @@ def fit(observations, geometry, max_nfev=100):
     singular = np.linalg.svd(np.vstack(blocks), compute_uv=False)
     ratio = float(singular[-1]/max(singular[0],1e-12))
     warnings = []
-    if ratio < 1e-3:
+    constraint_active = train[0].model == "equidistant" and monotonic(D,np.deg2rad(100)).min() < .061
+    if constraint_active:
+        warnings.append("Fit reached the monotonicity boundary; clipping can flatten a parameter direction")
+    elif ratio < 1e-3:
         warnings.append("Geometry is weakly observable after removing per-view depth scale/offset")
     if not fit_result.success:
         warnings.append("Optimizer did not converge")
@@ -263,7 +266,7 @@ def fit(observations, geometry, max_nfev=100):
         warnings.append("Fisheye polynomial is not monotonic through 100 degrees off-axis")
     return K, D, T, dict(optimizer_success=bool(fit_result.success), optimizer_message=fit_result.message,
                          evaluations=fit_result.nfev, geometry_singular_values=singular.tolist(),
-                         geometry_smallest_relative_singular_value=ratio, training_frames=len({o.frame for o in train}),
+                         geometry_smallest_relative_singular_value=ratio, monotonicity_constraint_active=bool(constraint_active), training_frames=len({o.frame for o in train}),
                          held_out_frames=len({o.frame for o in held}), before=before, after=after,
                          warnings=warnings, status="candidate" if not warnings else "rejected")
 
