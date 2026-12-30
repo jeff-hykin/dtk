@@ -137,6 +137,7 @@ def parser():
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
     p.add_argument("--tag-survey", type=Path, help="Match AprilTag 36h11 image corners to surveyed XYZ coordinates from stationary captures")
     p.add_argument("--landmarks", type=Path, help="Measured training correspondences JSON for fisheye refinement")
+    p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
     p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
     p.add_argument("--frames", type=int, help="Sample count (40 with --auto, otherwise 20)")
@@ -315,6 +316,11 @@ def main(argv=None):
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
         def fit_candidate(items):
             k, d, transform, diagnostics = fit(items, geometry, args.max_nfev)
+            if args.boundary_refinement:
+                from calibration.boundary_fit import refine as refine_boundaries
+                training_frames = sorted({o.frame for o in items if o.frame % 4 != 3})
+                k, diagnostics["boundary_refinement"] = refine_boundaries(
+                    [pairs[i] for i in training_frames], k, d, transform, model)
             if args.landmarks:
                 from calibration.landmarks import refine
                 if model != "equidistant":
