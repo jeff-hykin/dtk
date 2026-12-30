@@ -117,7 +117,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("fit.usda"))
     ap.add_argument("--report", type=Path, default=None)
     ap.add_argument("--pictures", type=Path, default=None)
-    ap.add_argument("--max-shift", type=float, default=4.0, help="m an object may slide along a wall")
+    ap.add_argument("--max-shift", type=float, default=4.0, help="m an object may move out of a wall")
     ap.add_argument("--step", type=float, default=0.05, help="m between the positions tried")
     ap.add_argument("--max-tilt", type=float, default=10.0, help="degrees an object may tilt to the ground")
     ap.add_argument("--fit", choices=("all", "moved"), default="all", help="set every object of the class on the ground, or only those moved")
