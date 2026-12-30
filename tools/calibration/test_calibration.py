@@ -416,3 +416,10 @@ def test_measured_landmarks_correct_known_focal_error(tmp_path):
     k, d, transform, report = refine(path, 'front', 'body', (480, 640), seed, D, np.eye(4), False)
     check = rng.uniform([-2., -1., 1.], [2., 1., 4.], (30, 3))
     assert np.max(abs(project(check, k, d, 'equidistant') - project(check, K, D, 'equidistant'))) < .01
+
+
+def test_reflectance_dependence_monotone_and_shuffled():
+    from calibration.reflectance import dependence
+    x = np.arange(512)
+    assert dependence(x, x**2) > 2
+    assert dependence(x, np.random.default_rng(42).permutation(x)) < .15

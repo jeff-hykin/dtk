@@ -67,21 +67,24 @@ def image(msg):
     return cv2.cvtColor(result, conversions[encoding]) if encoding in conversions else result.copy()
 
 
-def points(msg):
+def points(msg, with_intensity=False):
     fields = {f.name: f for f in msg.fields}
     endian = ">" if msg.is_bigendian else "<"
     types = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"}
     columns = []
-    for axis in "xyz":
+    for axis in (("x","y","z","intensity") if with_intensity else ("x","y","z")):
         f = fields.get(axis)
         if f is None or f.datatype not in types or f.count != 1:
-            raise ValueError("PointCloud2 must have scalar x/y/z fields")
+            raise ValueError(f"PointCloud2 needs scalar field {axis}")
         col = np.ndarray((msg.height, msg.width), dtype=endian + types[f.datatype],
                          buffer=bytes(msg.data), offset=f.offset,
                          strides=(msg.row_step, msg.point_step))
         columns.append(col.ravel())
-    xyz = np.column_stack(columns).astype(float)
-    return xyz[np.isfinite(xyz).all(axis=1) & (np.linalg.norm(xyz, axis=1) > 0.1)]
+    xyz = np.column_stack(columns[:3]).astype(float)
+    valid = np.isfinite(xyz).all(axis=1) & (np.linalg.norm(xyz, axis=1) > 0.1)
+    if with_intensity:
+        return xyz[valid], columns[3][valid]
+    return xyz[valid]
 
 
 def tf_matrix(msg):
@@ -168,7 +171,9 @@ def resolve_tf_at(edges, history, source, target, timestamp):
     raise ValueError(f"No TF path {source!r} -> {target!r}")
 
 
-def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False, map_body_frame=None):
+def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False, map_body_frame=None, with_intensity=False):
+    if map_body_frame and with_intensity:
+        raise ValueError("Intensity sampling requires live scans")
     if map_body_frame and motion_compensate:
         raise ValueError("Static-map alignment and scan motion compensation are separate modes")
     decoder = Decoder()
@@ -312,9 +317,13 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
         file.seek(0)
         for schema, channel, msg in make_reader(file).iter_messages(topics=[lidar], start_time=t0, end_time=end):
             if msg.log_time in wanted:
-                decoded[msg.log_time] = points(decoder.decode(schema, channel, msg))
+                decoded[msg.log_time] = points(decoder.decode(schema, channel, msg), with_intensity)
         for p in paired:
-            p["points"] = decoded[p.pop("cloud_log")]
+            cloud = decoded[p.pop("cloud_log")]
+            if with_intensity:
+                p["points"], p["intensity"] = cloud
+            else:
+                p["points"] = cloud
             motion = []
             corrections = []
             for key, history in tf_history.items():
