@@ -4,10 +4,11 @@ import json
 import numpy as np
 from scipy.optimize import least_squares
 
-from calibration.fit import Geometry, project, transformed
+from calibration.fit import Geometry, RefinementGeometry, project, transformed
 
 
-def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidistant", training_timestamps=None):
+def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidistant", training_timestamps=None,
+           *, common_domain=False):
     data = json.loads(path.read_text())
     h, w = shape
     if (data['camera'], data['point_frame'], data['width'], data['height']) != (camera, point_frame, w, h):
@@ -34,7 +35,8 @@ def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidist
     evidence = dict(points=len(xyz), duplicate_measurements_removed=duplicates, file=str(path))
     if len(np.unique(np.floor(pixels), axis=0)) < 12:
         return K, D, T, dict(evidence, status="insufficient_evidence")
-    geometry = Geometry(K, D, T, shape, fit_mount)
+    solver = RefinementGeometry if len(D) == 4 and np.all(D[2:] == 0) else Geometry
+    geometry = solver(K, D, T, shape, fit_mount, common_domain=common_domain)
 
     def errors(params):
         k, d, transform = geometry.unpack(params)
@@ -44,7 +46,8 @@ def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidist
                            loss='soft_l1', f_scale=2., x_scale='jac')
     if not result.success or np.linalg.matrix_rank(result.jac) < geometry.count:
         raise ValueError("Landmark refinement failed to constrain the requested parameters")
-    return (*geometry.unpack(result.x), dict(evidence,
+    return (*geometry.unpack(result.x), dict(evidence, common_domain=common_domain,
+            active_bounds=np.flatnonzero(result.active_mask).tolist(),
             training_median_px=float(np.median(np.linalg.norm(result.fun.reshape(-1,2), axis=1)))))
 
 

@@ -41,7 +41,9 @@ def fixture(tmp_path):
                 status='candidate', accepted=False, sampled_timestamps=list(range(24)),
                 comparison_window=dict(status='improved', absolute_check_passed=True,
                                        sampled_timestamps=list(range(24, 30))),
-                iterations=[dict(cumulative_training_frames=[6, 12, 18])]))
+                held_out=dict(before=dict(median_relative_inverse_range_error=.2),
+                              after=dict(median_relative_inverse_range_error=.1)),
+                iterations=[dict(warnings=[], cumulative_training_frames=[6, 12, 18])]))
     pixels = np.array([[x, y] for y in (100, 200, 300) for x in (50, 80, 230, 270, 310, 350, 560, 590)])
     xyz = 3*rays(pixels, k, np.zeros(4), 'equidistant')
     fc.save(tmp_path/'points.json', dict(meta, xyz_m=xyz.tolist(), uv_px=pixels.tolist(),

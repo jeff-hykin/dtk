@@ -6,7 +6,7 @@ from scipy.optimize import least_squares
 
 from calibration.contrast import distance_field
 from calibration.edges import boundary_points, project_visible
-from calibration.fit import Geometry, project, radial_floor, rays, transformed
+from calibration.fit import Geometry, RefinementGeometry, project, rays, transformed
 
 
 def arcs(image):
@@ -53,33 +53,10 @@ def line_errors(q, k, d, model):
     return np.where(usable, rms, np.maximum(rms, 10.)), usable
 
 
-class SharedLineGeometry(Geometry):
-    """Keep fisheye search bounds independent of the preceding depth estimate."""
-    def __init__(self, K, D, T, shape):
-        if len(D) != 4 or np.any(D[2:] != 0):
-            raise ValueError("Shared line refinement requires an equidistant lens with k3=k4=0")
-        super().__init__(K, np.zeros(4), T, shape, common_domain=True)
-        # Coordinate 5 measures distance above the monotonic k2 floor, with
-        # zero at the undistorted lens for regularization. Its slope stays one
-        # even if the preceding depth fit approached the floor.
-        self.lower[5] = radial_floor(0.)
-        self.upper[5] = .15
-        self.bounds[5] = self.upper[5]
-        self.start[4] = D[0]
-        self.start[5] = D[1] - radial_floor(D[0]) + self.lower[5]
-        if not np.isfinite(self.start).all() or np.any(self.start < self.lower) or np.any(self.start > self.upper):
-            raise ValueError("Depth estimate falls outside the common monotonic line search domain")
-
-    def unpack(self, x):
-        k, d, t = super().unpack(x)
-        d[1] = radial_floor(d[0]) + (x[5] - self.lower[5])
-        return k, d, t
-
-
 def refine(pairs, K, D, T, model, max_nfev=40, *, common_domain=False):
     shape = pairs[0]['image'].shape[:2]
     if common_domain and model == "equidistant":
-        geometry = SharedLineGeometry(K, D, T, shape)
+        geometry = RefinementGeometry(K, D, T, shape)
     else:
         geometry = Geometry(K, D, T, shape, common_domain=common_domain)
     seed = dict(K=K, D=D, T_camera_lidar=T, distortion_model=model)

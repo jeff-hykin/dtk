@@ -194,6 +194,21 @@ def geometry_training_indices(limit):
     return [i for i in range(limit) if i % 4 != 3]
 
 
+def fit_failures(result):
+    """Summarize the recorded failure causes without changing eligibility."""
+    reasons = [msg for iteration in result["iterations"] for msg in iteration["warnings"]]
+    if result["motion_warning"]:
+        reasons.append(result["motion_warning"])
+    held = result["held_out"]
+    metric = "median_relative_inverse_range_error"
+    if not held["after"][metric] < held["before"][metric]:
+        reasons.append("Final held-out depth error did not improve over the initial lens")
+    comparison = result.get("comparison_window")
+    if comparison and comparison["status"] != "improved":
+        reasons.append(comparison.get("reason") or "Paired LiDAR boundary check failed")
+    return list(dict.fromkeys(reasons))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["lidar-landmarks"]:
@@ -312,8 +327,11 @@ def main(argv=None):
                     stream.seek(max(0, stream.seek(0, 2) - 4096))
                     lines = stream.read().decode(errors="replace").strip().splitlines()
                 runs[-1]["error"] = lines[-1][:500] if lines else f"Fit exited with code {code}"
-            if result_path.exists() and json.loads(result_path.read_text())["status"] == "candidate":
-                candidates.append(str(result_path))
+            else:
+                result = json.loads(result_path.read_text())
+                runs[-1]["fit_failures"] = fit_failures(result)
+                if result["status"] == "candidate" and code == 0:
+                    candidates.append(str(result_path))
         from calibration.stability import compare
         stability = compare(candidates) if len(candidates) >= 2 else dict(status="insufficient_candidates")
         report = dict(status="unvalidated" if stability["status"] == "consistent" and len(candidates)==len(seeds) else "rejected",
@@ -321,10 +339,14 @@ def main(argv=None):
                       reason="Independent geometric validation is required even when seed projections agree.")
         if any("error" in run for run in runs):
             report["reason"] = "One or more initializations failed before producing parameters. See runs[].error"
+        elif len(candidates) < len(seeds):
+            report["reason"] = "One or more starts failed development checks. See runs[].fit_failures"
+        elif stability["status"] != "consistent":
+            report["reason"] = "Starts failed projection stability or common support checks"
+        available = [run["result"] for run in runs if Path(run["result"]).is_file()]
+        report["all_seed_stability"] = compare(available) if len(available) >= 2 else None
         if args.auto:
             from calibration.edges import main as evaluate_edges, passes_boundary_check
-            available = [run["result"] for run in runs if Path(run["result"]).is_file()]
-            report["all_seed_stability"] = compare(available) if len(available) >= 2 else None
             if available:
                 edge_dir = args.out / "validation"
                 options = ["--map-body-frame", args.map_body_frame] if args.map_body_frame else ["--motion-compensate"]
@@ -511,9 +533,9 @@ def main(argv=None):
                     start[4] = x[1]
                     if model == "equidistant":
                         # Match the physical k2 under Geometry's positive-slack transform.
-                        from calibration.fit import radial_floor
+                        from calibration.fit import radial_floor, radial_step
                         slack = D[1]-radial_floor(D[0])
-                        start[5] = slack*np.log(max(D[1]-radial_floor(D[0]+x[1]), 1e-12)/slack)
+                        start[5] = radial_step(slack, max(D[1]-radial_floor(D[0]+x[1]), 1e-12))
                     start = np.clip(start, geometry.lower, geometry.upper)
                 search["initial_parameters"] = start.tolist()
             k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks, start)
@@ -546,7 +568,11 @@ def main(argv=None):
                 from calibration.landmarks import refine
                 k, d, transform, diagnostics["landmark_refinement"] = refine(
                     args.landmarks, camera, pairs[0]["lidar_frame"], (h, w),
-                    k, d, transform, args.fit_extrinsics, model, [pairs[i]["ts"] for i in frames])
+                    k, d, transform, args.fit_extrinsics, model, [pairs[i]["ts"] for i in frames],
+                    common_domain=args.common_domain)
+                if diagnostics["landmark_refinement"].get("active_bounds"):
+                    diagnostics["warnings"].append("Landmark refinement reached a search bound")
+                    diagnostics["status"] = "rejected"
                 if diagnostics["landmark_refinement"].get("status") == "insufficient_evidence":
                     diagnostics["warnings"].append("Too few landmark measurements in the fitted interval")
                     diagnostics["status"] = "rejected"

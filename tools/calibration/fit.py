@@ -205,6 +205,30 @@ def radial_floor(k1):
     return max((-.94-3*k1*u)/(5*u*u) for u in locations)
 
 
+def radial_slack(seed, step):
+    """Extend the exponential smoothly for seeds near the derivative limit."""
+    if seed <= 0:
+        raise ValueError("Seed fisheye must lie strictly inside the monotonic domain")
+    # Ordinary zero-distortion starts stay within +/-3 throughout the search.
+    # Match value and slope at the joins. Neither tail needs a large exponent.
+    if step > 3 * seed:
+        return np.exp(3.) * (step - 2 * seed)
+    if step < -3 * seed:
+        return seed * np.exp(-3.) / (-2 - step / seed)
+    return seed * np.exp(step / seed)
+
+
+def radial_step(seed, slack):
+    """Inverse of radial_slack for initializing the full fit from a radial fit."""
+    if seed <= 0 or slack <= 0:
+        raise ValueError("Radial search requires positive monotonicity slack")
+    if slack > seed * np.exp(3.):
+        return slack * np.exp(-3.) + 2 * seed
+    if slack < seed * np.exp(-3.):
+        return -seed * (2 + seed * np.exp(-3.) / slack)
+    return seed * np.log(slack / seed)
+
+
 class Geometry:
     def __init__(self, K, D, T, size, fit_extrinsics=False, common_domain=False):
         self.K, self.D, self.T = K.copy(), D.copy(), T.copy()
@@ -238,6 +262,14 @@ class Geometry:
         K, D, T = self.reference_K.copy(), self.D.copy(), self.T.copy()
         K[0, 0] *= np.exp(x[0]); K[1, 1] *= np.exp(x[1])
         K[0, 2] += x[2]*self.w; K[1, 2] += x[3]*self.h
+        self._update_radial(D, x)
+        if self.extrinsics:
+            R = Rotation.from_rotvec(x[6:9]).as_matrix()
+            T[:3, :3] = R @ T[:3, :3]
+            T[:3, 3] = R @ T[:3, 3] + x[9:12]
+        return K, D, T
+
+    def _update_radial(self, D, x):
         D[:2] += x[4:6]
         if np.all(D[2:] == 0) and len(D) == 4:
             # For derivative 1+3*k1*u+5*k2*u^2, enforce >=0.06 on
@@ -246,14 +278,37 @@ class Geometry:
             # Positive slack removes the flat region created by max(k2, floor).
             # The latent coordinate has unit derivative at the seed.
             seed_slack = self.D[1]-radial_floor(self.D[0])
-            if seed_slack <= 0:
-                raise ValueError("Seed fisheye must lie strictly inside the monotonic domain")
-            D[1] = radial_floor(D[0]) + seed_slack*np.exp(x[5]/seed_slack)
-        if self.extrinsics:
-            R = Rotation.from_rotvec(x[6:9]).as_matrix()
-            T[:3, :3] = R @ T[:3, :3]
-            T[:3, 3] = R @ T[:3, 3] + x[9:12]
-        return K, D, T
+            D[1] = radial_floor(D[0]) + radial_slack(seed_slack, x[5])
+
+
+class RefinementGeometry(Geometry):
+    """Use linear distance to the monotonicity boundary for fitted lens seeds."""
+    def __init__(self, K, D, T, shape, fit_extrinsics=False, common_domain=True):
+        if len(D) != 4 or np.any(D[2:] != 0):
+            raise ValueError("Refinement requires an equidistant lens with k3=k4=0")
+        super().__init__(K, np.zeros(4), T, shape, fit_extrinsics, common_domain)
+        slack = D[1] - radial_floor(D[0])
+        self.offset = -radial_floor(0.)
+        self.start[5] = slack - self.offset
+        if common_domain:
+            # Use identical coordinates for all starts, centered on zero distortion.
+            self.lower[5] = radial_floor(0.)
+            self.upper[5] = .15
+            self.bounds[5] = self.upper[5]
+            self.start[4] = D[0]
+        else:
+            self.D[0] = D[0]
+            # Shift both limits with the seed. Starting at zero on the lower
+            # bound would collapse the optimizer's initial trust radius.
+            self.lower[5] = max(-self.offset, self.start[5] - self.bounds[5])
+            self.upper[5] = self.start[5] + self.bounds[5]
+        if (not np.isfinite(D).all() or not np.isfinite(self.start).all() or slack < 0
+                or np.any(self.start < self.lower) or np.any(self.start > self.upper)):
+            raise ValueError("Depth estimate falls outside the monotonic refinement domain")
+
+    def _update_radial(self, D, x):
+        D[0] += x[4]
+        D[1] = radial_floor(D[0]) + (x[5] + self.offset)
 
 
 def affine_start(obs, K, D, T, subset=None):

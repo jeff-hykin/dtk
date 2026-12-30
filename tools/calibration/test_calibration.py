@@ -689,12 +689,12 @@ def test_coverage_distinguishes_baseline_spread_from_an_impossible_point_count(m
 
 def test_shared_line_domain_preserves_depth_seeds_and_limits():
     from calibration.fit import monotonic, radial_floor
-    from calibration.line_boundaries import SharedLineGeometry
+    from calibration.fit import RefinementGeometry
     geoms = []
     for f, k1, slack in [(695., -.096, .001), (735., .055, .02)]:
         k = np.array([[f, 0, 930], [0, f, 555], [0, 0, 1]])
         d = np.array([k1, radial_floor(k1) + slack, 0., 0.])
-        g = SharedLineGeometry(k, d, np.eye(4), (1080, 1920))
+        g = RefinementGeometry(k, d, np.eye(4), (1080, 1920))
         actual_k, actual_d, _ = g.unpack(g.start)
         np.testing.assert_allclose(actual_k, k, atol=1e-10)
         np.testing.assert_allclose(actual_d, d, atol=1e-12)
@@ -710,7 +710,7 @@ def test_shared_line_domain_preserves_depth_seeds_and_limits():
         x[5] += 1e-6
         assert a.unpack(x)[1][1] - d[1] == pytest.approx(1e-6)
     with pytest.raises(ValueError, match="outside"):
-        SharedLineGeometry(k, np.array([-.1, -.2, 0., 0.]), np.eye(4), (1080, 1920))
+        RefinementGeometry(k, np.array([-.1, -.2, 0., 0.]), np.eye(4), (1080, 1920))
 
 
 def test_motion_gradient_at_center_periphery_and_past_hemisphere():
@@ -816,6 +816,9 @@ def test_auto_child_sampling_and_alignment_windows(tmp_path, monkeypatch, native
         children.append(args)
         args.out.mkdir()
         result = dict(width=640, height=480, camera="camera", status="rejected",
+                      iterations=[dict(warnings=["bound"])], motion_warning=None,
+                      held_out=dict(before=dict(median_relative_inverse_range_error=.1),
+                                    after=dict(median_relative_inverse_range_error=.2)),
                       K=K.tolist(), D=D.tolist(), distortion_model="equidistant")
         (args.out/"calibration.json").write_text(json.dumps(result))
         return NS(returncode=2)
@@ -912,3 +915,51 @@ def test_common_support_requires_both_pixel_grids(tmp_path):
     assert row['reverse']['common_support_fraction'] < .95
     assert row['common_support_fraction'] == row['reverse']['common_support_fraction']
     assert not row['consistent']
+
+
+@pytest.mark.parametrize("common_domain", [False, True])
+@pytest.mark.parametrize("slack", [0., 1e-12])
+def test_landmark_refinement_leaves_monotonic_boundary(tmp_path, common_domain, slack):
+    from calibration.fit import radial_floor, transformed
+    from calibration.landmarks import refine
+    rng = np.random.default_rng(34)
+    uv = rng.uniform([12., 12.], [628., 468.], (160, 2))
+    xyz = rays(uv, K, D, "equidistant") * rng.uniform(1., 5., (len(uv), 1))
+    path = tmp_path / "matches.json"
+    path.write_text(json.dumps(dict(camera="front", point_frame="cloud", width=640, height=480,
+                                    xyz_m=xyz.tolist(), uv_px=uv.tolist())))
+    mount = np.eye(4)
+    mount[:3, 3] = [.02, -.01, .03]
+    for f in ([190., 370.] if common_domain else [300.]):
+        initial = K.copy()
+        initial[0, 0] = initial[1, 1] = f
+        seed = np.array([-.07, radial_floor(-.07) + slack, 0., 0.])
+        with np.errstate(over="raise", invalid="raise"):
+            k, d, t, report = refine(path, "front", "cloud", (480, 640), initial, seed,
+                                     mount, True, common_domain=common_domain)
+        assert not report["active_bounds"]
+        np.testing.assert_allclose(t, np.eye(4), atol=1e-6)
+        np.testing.assert_allclose(project(transformed(xyz, t), k, d, "equidistant"), uv, atol=1e-4)
+
+
+def test_radial_search_near_floor_has_finite_invertible_steps():
+    from calibration.fit import radial_floor, radial_slack, radial_step
+    with np.errstate(all="raise"):
+        for seed in (-radial_floor(0.), 1e-6, 1e-12):
+            steps = sorted(set([-.06, -3*seed, -seed, 0., seed, 3*seed, .06]))
+            values = [radial_slack(seed, step) for step in steps]
+            assert min(values) > 0 and np.all(np.diff(values) > 0)
+            np.testing.assert_allclose([radial_step(seed, v) for v in values], steps, atol=1e-16)
+        for x in np.linspace(-.06, .06, 101):
+            seed = -radial_floor(0.)
+            assert radial_slack(seed, x) == seed * np.exp(x / seed)
+
+
+def test_fit_failures_preserve_simultaneous_causes():
+    from data_calibrate import fit_failures
+    error = dict(median_relative_inverse_range_error=.1)
+    result = dict(iterations=[dict(warnings=["bound"]), dict(warnings=["bound"])],
+                  motion_warning="missing poses", held_out=dict(before=error, after=error),
+                  comparison_window=dict(status="insufficient_evidence", reason="sparse edges"))
+    assert fit_failures(result) == ["bound", "missing poses",
+        "Final held-out depth error did not improve over the initial lens", "sparse edges"]
