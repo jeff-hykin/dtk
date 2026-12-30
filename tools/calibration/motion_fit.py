@@ -22,23 +22,41 @@ def skew(t):
     return np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
 
 
+def ray_gradient_squared(uv, unit, normal, K, D):
+    """Squared pixel gradient of dot(normal, ray(uv)) on the central branch."""
+    focal = np.array([K[0, 0], K[1, 1]])
+    xy = (uv-K[:2, 2])/focal
+    rd = np.linalg.norm(xy, axis=1)
+    direction = xy/np.maximum(rd, 1e-12)[:, None]
+    sine = np.linalg.norm(unit[:, :2], axis=1)
+    u = np.arctan2(sine, unit[:, 2])**2
+    slope = 1+u*(3*D[0]+u*(5*D[1]+u*(7*D[2]+9*u*D[3])))
+    radial = (normal[:, :2]*direction).sum(1)
+    tangent = normal[:, :2]-radial[:, None]*direction
+    # The radial derivative follows the inverse lens polynomial. The
+    # transverse derivative rotates the ray about the optical axis.
+    along = (radial*unit[:, 2]-sine*normal[:, 2])/np.maximum(slope, 1e-10)
+    across = sine/np.maximum(rd, 1e-12)
+    gradient = (direction*along[:, None] + tangent*across[:, None])/focal
+    center = rd < 1e-10
+    gradient[center] = normal[center, :2]/focal
+    return (gradient**2).sum(1)
+
+
 def epipolar_errors(first, second, relative, K, D):
-    """Spherical epipolar residual with pixel-space Sampson normalization."""
-    a=rays(first,K,D,'equidistant');b=rays(second,K,D,'equidistant')
-    E=skew(relative[:3,3]) @ relative[:3,:3]
-    normal_b=a @ E.T;normal_a=b @ E
-    signed=np.sum(b*normal_b,axis=1)
-    signed=np.sum(b*normal_b,axis=1)
-    # Pixel-space Sampson normalization accounts for the lens derivative. A
-    # fixed angular-to-pixel scale would reward collapsing rays with long focal lengths.
-    gradient_squared=np.zeros(len(first))
-    step=.05
-    for axis in range(2):
-        delta=np.zeros(2);delta[axis]=step
-        da=(rays(first+delta,K,D,'equidistant')-a)/step
-        db=(rays(second+delta,K,D,'equidistant')-b)/step
-        gradient_squared+=np.sum(da*normal_a,axis=1)**2+np.sum(db*normal_b,axis=1)**2
-    return np.sqrt(2)*signed/np.maximum(np.sqrt(gradient_squared),1e-12)
+    """Spherical epipolar residual with analytic pixel-space Sampson normalization."""
+    length = np.linalg.norm(relative[:3, 3])
+    if not np.isfinite(length) or length < 1e-9:
+        raise ValueError("Epipolar alignment needs nonzero camera translation")
+    a = rays(first, K, D, 'equidistant')
+    b = rays(second, K, D, 'equidistant')
+    E = skew(relative[:3, 3]/length) @ relative[:3, :3]
+    normal_b = a @ E.T
+    normal_a = b @ E
+    signed = np.sum(b*normal_b, axis=1)
+    norm2 = (ray_gradient_squared(first, a, normal_a, K, D)
+             + ray_gradient_squared(second, b, normal_b, K, D))
+    return np.sqrt(2)*signed/np.maximum(np.sqrt(norm2), 1e-12)
 
 
 def read_motion_frames(path,camera,*,start=0,seconds=60,frames=48):

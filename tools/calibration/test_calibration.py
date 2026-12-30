@@ -709,3 +709,62 @@ def test_shared_line_domain_preserves_depth_seeds_and_limits():
         assert a.unpack(x)[1][1] - d[1] == pytest.approx(1e-6)
     with pytest.raises(ValueError, match="outside"):
         SharedLineGeometry(k, np.array([-.1, -.2, 0., 0.]), np.eye(4), (1080, 1920))
+
+
+def test_motion_gradient_at_center_periphery_and_past_hemisphere():
+    from calibration.motion_fit import ray_gradient_squared, epipolar_errors
+    theta = np.deg2rad([0, 30, 65, 91, 100])
+    xyz = np.c_[.6*np.sin(theta), -.8*np.sin(theta), np.cos(theta)]
+    uv = project(xyz, K, D, "equidistant")
+    normals = np.random.default_rng(70).normal(size=xyz.shape)
+    expected = np.zeros(len(uv))
+    for delta in np.eye(2)*1e-4:
+        diff = rays(uv+delta, K, D, "equidistant") - rays(uv-delta, K, D, "equidistant")
+        expected += ((diff*normals).sum(1)/2e-4)**2
+    np.testing.assert_allclose(ray_gradient_squared(uv, xyz, normals, K, D),
+                               expected, rtol=1e-6, atol=1e-12)
+    with pytest.raises(ValueError, match="nonzero camera translation"):
+        epipolar_errors(uv, uv+1, np.eye(4), K, D)
+
+
+def test_measured_geometry_deduplicates_and_reports_baseline_and_overlap():
+    from calibration.verify_landmarks import evaluate
+    pixels = np.array([[x, y] for y in (100, 200, 300) for x in (50, 80, 230, 270, 310, 350, 560, 590)], float)
+    xyz = 3*rays(pixels, K, D, 'equidistant')
+    geom = dict(K=K.tolist(), D=D.tolist(), distortion_model='equidistant', T_camera_lidar=np.eye(4).tolist())
+    meta = dict(camera='front', point_frame='body', width=640, height=480)
+    baseline = K.copy()
+    baseline[0, 2] += 8
+    cal = dict(**meta, **geom, sampled_timestamps=[1.], comparison_window=dict(frames=[dict(timestamp=2.)], sampled_timestamps=[2., 4.]),
+               initial_geometry=dict(geom, K=baseline.tolist()))
+    measures = dict(**meta, xyz_m=xyz, uv_px=pixels, timestamps=np.full(len(xyz), 3.))
+    result = evaluate(cal, measures)
+    assert result['measured_geometry_passed'] and not result['accepted']
+    for region in result['paired'].values():
+        assert region['shared'] == region['improved'] == 12
+        assert region['baseline']['p90_px'] == pytest.approx(8.)
+        assert region['fitted']['failed_points'] == 0
+    for ts in (1., 2., 4.):
+        overlap = evaluate(cal, dict(measures, timestamps=np.full(len(xyz), ts)))
+        assert not overlap['measured_geometry_passed']
+        assert overlap['overlapping_observations'] == len(xyz)
+    ids = np.repeat([0, 3], 12)
+    repeated = evaluate(cal, dict(measures, xyz_m=xyz[ids], uv_px=pixels[ids]))
+    assert not repeated['measured_geometry_passed']
+    assert repeated['duplicate_measurements_removed'] == 22
+
+
+def test_landmark_training_filters_prefix_before_removing_duplicates(tmp_path):
+    from calibration.landmarks import refine
+    pixels = np.array([[x, y] for y in (130, 210, 300) for x in (100, 250, 400, 510)], float)
+    xyz = 3*rays(pixels, K, D, 'equidistant')
+    ids = np.r_[np.arange(12), np.zeros(12, int), np.arange(12)]
+    path = tmp_path/'repeats.json'
+    path.write_text(json.dumps(dict(camera='front', point_frame='body', width=640, height=480,
+        xyz_m=xyz[ids].tolist(), uv_px=pixels[ids].tolist(), timestamps=[3]*12+[1]*12+[2]*12)))
+    args = (path, 'front', 'body', (480, 640), K, D, np.eye(4), False)
+    first = refine(*args, training_timestamps=[1])[-1]
+    assert first['status'] == 'insufficient_evidence' and first['points'] == 1
+    second = refine(*args, training_timestamps=[1, 2])[-1]
+    assert second['points'] == 12 and second['duplicate_measurements_removed'] == 12
+    assert second['training_median_px'] < .01

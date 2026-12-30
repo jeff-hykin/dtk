@@ -157,7 +157,8 @@ def compare_baseline(pairs, baseline, candidate):
         before, after = [score(boundary[shared], image, model)[0] for model in (baseline, candidate)]
         rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()), before=before['median_px'],
                          after=after['median_px'], baseline=before, candidate=after))
-    return dict(summarize_paired(rows, len(pairs)), baseline_coverage=coverage_bound(counts))
+    return dict(summarize_paired(rows, len(pairs)), baseline_coverage=coverage_bound(counts),
+                sampled_timestamps=[pair['ts'] for pair in pairs])
 
 
 def main(argv=None):

@@ -26,8 +26,14 @@ def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidist
             raise ValueError("Nonfinite landmark timestamp")
         keep = np.isin(ts, list(training_timestamps))
         xyz, pixels = xyz[keep], pixels[keep]
-        if len(xyz)<12:
-            return K, D, T, dict(points=len(xyz), status="insufficient_evidence", file=str(path))
+    # Filter the prefix first so later observations cannot suppress earlier matches.
+    _, indices = np.unique(np.column_stack((xyz, pixels)), axis=0, return_index=True)
+    indices.sort()
+    duplicates = len(xyz) - len(indices)
+    xyz, pixels = xyz[indices], pixels[indices]
+    evidence = dict(points=len(xyz), duplicate_measurements_removed=duplicates, file=str(path))
+    if len(np.unique(np.floor(pixels), axis=0)) < 12:
+        return K, D, T, dict(evidence, status="insufficient_evidence")
     geometry = Geometry(K, D, T, shape, fit_mount)
 
     def errors(params):
@@ -38,7 +44,7 @@ def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidist
                            loss='soft_l1', f_scale=2., x_scale='jac')
     if not result.success or np.linalg.matrix_rank(result.jac) < geometry.count:
         raise ValueError("Landmark refinement failed to constrain the requested parameters")
-    return (*geometry.unpack(result.x), dict(points=len(xyz), file=str(path),
+    return (*geometry.unpack(result.x), dict(evidence,
             training_median_px=float(np.median(np.linalg.norm(result.fun.reshape(-1,2), axis=1)))))
 
 

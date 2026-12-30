@@ -571,6 +571,8 @@ def main(argv=None):
                                       T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,
                   scan_arrival_latency=args.scan_arrival_latency, livox_deskew=args.livox_deskew, articulated_reference=args.articulated_reference, scan_alignment=[dict(timestamp=p["ts"], cloud_timestamp=None if args.livox_deskew else p["ts"]+p["dt"], source=p["source_frame"], transform=p["scan_to_camera"]) for p in pairs] if args.articulated_reference else None,
                   clock=args.clock, motion_compensated=bool(args.motion_compensate or args.articulated_reference), max_dt_seconds=max(abs(p["dt"]) for p in pairs),
+                  initial_geometry=dict(K=baseline[0].tolist(), D=baseline[1].tolist(),
+                                        T_camera_lidar=baseline[2].tolist(), distortion_model=model),
                   sampled_timestamps=[p["ts"] for p in pairs], iterations=reports, held_out=final_comparison,
                   limitations=["Local refinement around seed; learned depth bias can mimic distortion.",
                                "Held-out depth agreement is not independent geometric ground truth.",
