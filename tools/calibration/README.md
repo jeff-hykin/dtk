@@ -89,3 +89,13 @@ further tuning, it becomes development data and a fresh final test set is needed
 Every saved calibration explicitly has `accepted: false` until independent
 geometric accuracy is established. Current M20 results are development results,
 not deployable calibration. No old ChArUco parameters were used for these fits.
+
+For moving rigs, `--motion-compensate` interpolates the unique moving TF ancestor
+and transforms each complete cloud to the image timestamp. It refuses extrapolation,
+pose gaps >0.25s, and ambiguous moving ancestors. This does not deskew individual
+returns or correct independently moving objects. Verify TF clock and cloud frame
+semantics before use.
+
+`--rectify-fov 156` fixes the perspective/depth bank for all initializations. This
+is an experimental control for seed-dependent neural predictions, not a claim
+that 156 degrees is the true calibration. It requires one outer iteration.

@@ -124,6 +124,7 @@ def parser():
     p.add_argument("recording")
     p.add_argument("camera")
     p.add_argument("--lidar", help="PointCloud2 stream; automatic if exactly one")
+    p.add_argument("--rectify-fov", type=float, help="Use a fixed FOV rectification/depth bank for every initialization (diagnostic control)")
     p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
     p.add_argument("--fov", type=float, help="Initialize a zero-distortion fisheye from horizontal FOV in degrees, ignoring CameraInfo")
     p.add_argument("--transform", help="JSON containing T_camera_lidar, independent of intrinsics")
@@ -134,6 +135,7 @@ def parser():
     p.add_argument("--frames", type=int, default=20)
     p.add_argument("--start", type=float, default=0)
     p.add_argument("--seconds", type=float, default=60)
+    p.add_argument("--motion-compensate", action="store_true", help="Transform complete clouds from LiDAR timestamp to camera timestamp using interpolated rigid-body TF; not per-point scan deskew")
     p.add_argument("--max-dt", type=float, default=0.04, help="Maximum sensor timestamp mismatch, seconds")
     p.add_argument("--clock", choices=("sensor", "log"), default="sensor")
     p.add_argument("--tile-size", type=int, default=384)
@@ -151,6 +153,10 @@ def parser():
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
+    if args.rectify_fov is not None and not 30 < args.rectify_fov < 210:
+        p.error("--rectify-fov must be between 30 and 210 degrees")
+    if args.rectify_fov is not None and args.iterations != 1:
+        p.error("Fixed rectification control requires --iterations 1")
     if args.fovs:
         if args.fov is not None or args.initial:
             p.error("--fovs cannot be combined with --fov or --initial")
@@ -200,7 +206,7 @@ def main(argv=None):
     if args.frames < 6 or args.seconds <= 0 or args.start < 0 or args.max_dt <= 0 or args.iterations < 1 or args.max_nfev < 1 or args.points_per_tile < 80 or args.tile_size < 128:
         p.error("Need frames>=6, seconds/max-dt/iterations/max-nfev>0, start>=0, points-per-tile>=80, tile-size>=128")
     pairs, edges, info, camera, lidar = read_recording(args.recording, args.camera, args.lidar,
-        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock)
+        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock, motion_compensate=args.motion_compensate)
     h, w = pairs[0]["image"].shape[:2]
     print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
     K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
@@ -228,7 +234,14 @@ def main(argv=None):
     for iteration in range(args.iterations):
         folder = args.out / f"iteration_{iteration+1}"
         folder.mkdir()
-        obs = observations(pairs, K, D, T, model, infer, folder, args.tile_size, args.points_per_tile)
+        rect_K, rect_D = K, D
+        if args.rectify_fov is not None:
+            if model != "equidistant":
+                raise ValueError("--rectify-fov control requires equidistant model")
+            focal = w / np.deg2rad(args.rectify_fov)
+            rect_K = np.array([[focal,0,(w-1)/2],[0,focal,(h-1)/2],[0,0,1]])
+            rect_D = np.zeros(4)
+        obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile)
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics)
@@ -245,7 +258,7 @@ def main(argv=None):
     motion_warning = None
     if len(motion_values) < len(pairs)*.8:
         motion_warning = "Insufficient odometry coverage to assess synchronization motion error"
-    elif np.percentile(motion_values,95) > 5:
+    elif not args.motion_compensate and np.percentile(motion_values,95) > 5:
         motion_warning = "Estimated synchronization motion displacement exceeds 5 pixels; compensate motion or use a slower/static window"
     if motion_warning:
         status = "rejected"
@@ -253,11 +266,12 @@ def main(argv=None):
                   distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
-                  clock=args.clock, max_dt_seconds=max(abs(p["dt"]) for p in pairs),
+                  fixed_rectification_fov=args.rectify_fov,
+                  clock=args.clock, motion_compensated=args.motion_compensate, max_dt_seconds=max(abs(p["dt"]) for p in pairs),
                   sampled_timestamps=[p["ts"] for p in pairs], iterations=reports, held_out=final_comparison,
                   limitations=["Local refinement around seed; learned depth bias can mimic distortion.",
                                "Held-out depth agreement is not independent geometric ground truth.",
-                               "No scan deskew or motion compensation; use stationary or slow, static scenes.",
+                               "No per-point scan deskew; optional rigid-cloud motion compensation assumes a static scene.",
                                "k3/k4 (fisheye) and tangential/k3 (pinhole) remain fixed to seed.",
                                "Review overlays and check independent geometric measurements before deployment."])
     (args.out / "calibration.json").write_text(json.dumps(result, indent=2) + "\n")

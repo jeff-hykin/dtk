@@ -203,3 +203,17 @@ def test_insufficient_edges_are_not_a_success():
     calibration=dict(K=K.ravel().tolist(),D=D.tolist(),T_camera_lidar=np.eye(4).tolist(),distortion_model='equidistant')
     result,_=score(np.array([[0.,0,5.]]),np.zeros((480,640,3),np.uint8),calibration)
     assert result['status']=='insufficient_edges'
+
+
+def test_interpolated_motion_transform_direction():
+    from calibration.recording import interpolate_pose
+    a=np.eye(4);b=np.eye(4);b[0,3]=2
+    history=[(100.,a),(100.2,b)]
+    image_pose=interpolate_pose(history,100.1)
+    np.testing.assert_allclose(image_pose[:3,3],[1,0,0],atol=1e-10)
+    correction=np.linalg.inv(image_pose) @ interpolate_pose(history,100.)
+    np.testing.assert_allclose((correction @ [5,0,0,1])[:3],[4,0,0],atol=1e-10)
+    with pytest.raises(ValueError,match='extrapolation'):
+        interpolate_pose(history,99.)
+    with pytest.raises(ValueError,match='gap'):
+        interpolate_pose([(0,a),(1,b)],.5)

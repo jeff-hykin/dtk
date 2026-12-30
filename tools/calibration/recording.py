@@ -6,7 +6,7 @@ import importlib
 import cv2
 import numpy as np
 from mcap.reader import make_reader
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 
 KINDS = ("Image", "CompressedImage", "PointCloud2", "CameraInfo", "TFMessage", "CompressedVideo")
@@ -115,7 +115,24 @@ def resolve_tf(edges, source, target):
                      "(camera optical axes: right, down, forward). World-frame clouds need motion compensation first.")
 
 
-def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor"):
+def interpolate_pose(history, timestamp, max_gap=.25):
+    times = [item[0] for item in history]
+    index = bisect_left(times, timestamp)
+    if index < len(times) and times[index] == timestamp:
+        return history[index][1].copy()
+    if index == 0 or index == len(times):
+        raise ValueError("Motion compensation would require pose extrapolation")
+    ta, A = history[index-1]; tb, B = history[index]
+    if tb-ta > max_gap or tb<=ta:
+        raise ValueError("Motion compensation pose gap exceeds limit")
+    fraction = (timestamp-ta)/(tb-ta)
+    T = np.eye(4)
+    T[:3,:3] = Slerp([ta,tb],Rotation.from_matrix(np.stack([A[:3,:3],B[:3,:3]])))([timestamp]).as_matrix()[0]
+    T[:3,3] = (1-fraction)*A[:3,3]+fraction*B[:3,3]
+    return T
+
+
+def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False):
     decoder = Decoder()
     with open(path, "rb") as file:
         reader = make_reader(file)
@@ -225,6 +242,7 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
         for p in paired:
             p["points"] = decoded[p.pop("cloud_log")]
             motion = []
+            corrections = []
             for key, history in tf_history.items():
                 if len(edges[key]) < 2:
                     continue
@@ -233,6 +251,10 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 except ValueError:
                     continue
                 ordered = sorted(history, key=lambda item: item[0])
+                if motion_compensate:
+                    at_image = interpolate_pose(ordered,p["ts"]) @ offset
+                    at_cloud = interpolate_pose(ordered,p["ts"]+p["dt"]) @ offset
+                    corrections.append(np.linalg.inv(at_image) @ at_cloud)
                 ts_values = [item[0] for item in ordered]
                 idx = bisect_left(ts_values, p["ts"])
                 if idx == 0 or idx >= len(ordered):
@@ -244,6 +266,13 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 velocity = np.linalg.norm(B[:3,3]-A[:3,3])/(tb-ta) + omega*np.linalg.norm(offset[:3,3])
                 motion.append(dict(edge=list(key),translation_mps=float(velocity),rotation_radps=float(omega)))
             p["motion_estimates"] = motion
+            p["motion_compensated"] = False
+            if motion_compensate:
+                if len(corrections) != 1:
+                    raise ValueError("Motion compensation requires exactly one moving TF ancestor with complete time coverage")
+                correction = corrections[0]
+                p["points"] = p["points"] @ correction[:3,:3].T + correction[:3,3]
+                p["motion_compensated"] = True
         if len({p["image"].shape for p in paired}) != 1:
             raise ValueError("Camera resolution changes within window")
         if len({(p["camera_frame"], p["lidar_frame"]) for p in paired}) != 1:
