@@ -80,7 +80,7 @@ async function zstdBackend() {
     } catch {
         // no zstd binary
     }
-    const { decompress } = await import("https://esm.sh/fzstd@0.1.1")
+    const { decompress } = await import("npm:fzstd@0.1.1")
     return { name: "fzstd (pure JS, slow)", decompress: (bytes, size) => decompress(bytes, new Uint8Array(Number(size))) }
 }
 

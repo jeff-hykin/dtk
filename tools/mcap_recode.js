@@ -15,7 +15,7 @@
 // Depth is never put through jpeg: a 16-bit topic asked for jpeg is kept.
 
 import { McapIndexedReader, McapWriter } from "https://esm.sh/@mcap/core@2.1.7"
-import { decompress as zstdDecompress } from "https://esm.sh/fzstd@0.1.1"
+import { decompress as zstdDecompress } from "npm:fzstd@0.1.1"
 import lz4 from "npm:lz4js@0.2.0"
 import { codecOf, decide, EncodeChoices, needsWorker, RecodePool } from "./image_recode/recode.js"
 import { compressFrame } from "./image_recode/lz4_frame.js"

@@ -2,7 +2,7 @@
 
 import { Database } from "jsr:@db/sqlite@0.12"
 import { McapIndexedReader } from "https://esm.sh/@mcap/core@2.1.7"
-import { decompress as zstdDecompress } from "https://esm.sh/fzstd@0.1.1"
+import { decompress as zstdDecompress } from "npm:fzstd@0.1.1"
 import lz4 from "npm:lz4js@0.2.0"
 
 // piping into head/less closes stdout early, which is not an error worth a stack trace

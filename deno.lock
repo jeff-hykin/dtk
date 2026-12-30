@@ -26,6 +26,7 @@
     "jsr:@std/streams@0.221": "0.221.0",
     "jsr:@std/text@~1.0.7": "1.0.18",
     "npm:@types/node@*": "24.2.0",
+    "npm:fzstd@0.1.1": "0.1.1",
     "npm:lz4js@0.2.0": "0.2.0",
     "npm:node-datachannel@0.29.0": "0.29.0",
     "npm:playwright-core@1.56.1": "1.56.1",
@@ -411,6 +412,9 @@
     },
     "fs-constants@1.0.0": {
       "integrity": "sha512-y6OAwoSIf7FyjMIv94u+b5rdheZEjzR63GTyZJm5qh4Bi+2YgwLCcI/fPFZkL5PSixOt6ZNKm+w+Hfp/Bciwow=="
+    },
+    "fzstd@0.1.1": {
+      "integrity": "sha512-dkuVSOKKwh3eas5VkJy1AW1vFpet8TA/fGmVA5krThl8YcOVE/8ZIoEA1+U1vEn5ckxxhLirSdY837azmbaNHA=="
     },
     "generate-function@2.3.1": {
       "integrity": "sha512-eeB5GfMNeevm/GRYq20ShmsaGcmI81kIX2K9XQx5miC8KdHaC6Jm0qQ8ZNeGOi7wYB8OsdxKs+Y2oVuTFuVwKQ==",
@@ -837,8 +841,6 @@
     "https://esm.sh/apache-arrow@18.1.0/denonext/apache-arrow.mjs": "ecf81683f4400654efdd3d44590467c972f56b0d348612e41381b7d6f17d9547",
     "https://esm.sh/flatbuffers@24.12.23/denonext/flatbuffers.mjs": "6baa4b6e8d60d4c7a241436dae6b6d2b511fb81df34a130bd58e5b806be7f11e",
     "https://esm.sh/flatbuffers@24.12.23?target=denonext": "e17a54cf880702e537e72e81a5ade221a678341677c165ae09f8fef5174f24af",
-    "https://esm.sh/fzstd@0.1.1": "01890b1eddce58319a429de2469ec40a8888981525a9d60a0a4111d5c45a6f1d",
-    "https://esm.sh/fzstd@0.1.1/denonext/fzstd.mjs": "6f50ed2b4b074353034a0e6436bd3b31ad739d734b4d5e6ad4b9f7877f12ab0c",
     "https://esm.sh/gh/jeff-hykin/common_tree_sitter_languages@c37fc96/denonext/main/python.mjs": "b9eb4a16594dd6a8c87d0cd911f2283a0caaa2c4051f55c57678b4a797894bd7",
     "https://esm.sh/gh/jeff-hykin/common_tree_sitter_languages@c37fc96/denonext/main/rust.mjs": "1c52e380be57ef8bf41daa19831818abe0517c2d12470d086403a4e943c972bc",
     "https://esm.sh/gh/jeff-hykin/common_tree_sitter_languages@c37fc96/main/python": "ad2c7e8560668040851ed1b84fd6d5976100712b13edcb70f63335ac9461fef1",
@@ -858,7 +860,6 @@
     "https://esm.sh/jsr/@std/text@1.0.19/closest-string?target=denonext": "36026ea1b45c038aae92586c0aab2bf760cb62af6af946345d8a014f939659f7",
     "https://esm.sh/pako@1.0.11/denonext/pako.mjs": "4895feb3e2441ef725da4052a5dc93d219d065fef1decc4452bb9b7ee1477c0d",
     "https://esm.sh/pako@1.0.11?target=denonext": "bc43f66ed245d58d468bf9867b3e9080c5b0590b4c14038ea308954490e0b2ea",
-    "https://esm.sh/tslib@2.8.1/denonext/tslib.mjs": "c38da5dd6da6281964435002ce204cd586634fe3bdfb24a0ee116f48cf3292e9",
     "https://esm.sh/tslib@2.8.1?target=denonext": "a89cbf082a0ad54e87ea85d75e6d5492b3e2ff0c5de9e3e478206a015b3f3992",
     "https://esm.sh/upng-js@2.1.0": "ccef11620e8807089f89617a29aee9703ff2ab8feb7125e31e173db3c2abbeea",
     "https://esm.sh/upng-js@2.1.0/denonext/upng-js.mjs": "f412423f71a7c41f153b4657a0c867bd33088ade0e9731440849fb625482ffdb"

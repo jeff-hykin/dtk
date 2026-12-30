@@ -8,7 +8,7 @@
 // panel that is switched off.
 
 import { McapIndexedReader } from "https://esm.sh/@mcap/core@2.1.6"
-import { decompress as zstdDecompress } from "https://esm.sh/fzstd@0.1.1"
+import { decompress as zstdDecompress } from "npm:fzstd@0.1.1"
 import lz4 from "npm:lz4js@0.2.0"
 // esm.sh serves this one CommonJS-style: the named exports live on `default`.
 import rosmsg from "https://esm.sh/@foxglove/rosmsg@5.0.4"
