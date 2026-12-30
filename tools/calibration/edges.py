@@ -32,19 +32,25 @@ def range_edges(points):
     return points[ids[boundary.sum(1) >= 2]]
 
 
-def score(points, bgr, calibration):
+def project_visible(points, shape, calibration):
     K = np.array(calibration['K']).reshape(3,3)
     D = np.array(calibration['D'])
     T = np.array(calibration['T_camera_lidar'])
     xyz = transformed(points, T)
     uv = project(xyz, K, D, calibration['distortion_model'])
-    h, w = bgr.shape[:2]
+    h, w = shape[:2]
     keep = ((uv[:,0] > 40) & (uv[:,0] < w-40) & (uv[:,1] > 40) & (uv[:,1] < h-40))
     if calibration['distortion_model'] == 'equidistant':
         angle = np.arctan2(np.linalg.norm(xyz[:, :2], axis=1), xyz[:, 2])
         keep &= angle < inverse_domain(D)[0]
     else:
         keep &= xyz[:,2] > 0
+    return uv, keep
+
+
+def score(points, bgr, calibration):
+    h, w = bgr.shape[:2]
+    uv, keep = project_visible(points, bgr.shape, calibration)
     uv = uv[keep]
     if len(uv) < 20:
         return dict(status='insufficient_edges', points=len(uv)), uv
