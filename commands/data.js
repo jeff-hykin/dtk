@@ -20,6 +20,9 @@ function passthrough({ name, description, tool, accepts, argumentsLine }) {
         .useRawArgs()
         .action(async (...raw) => {
             const args = raw.flat().filter((each) => typeof each === "string")
+            if (tool === "data_calibrate" && args[0] === "verify-landmarks") {
+                Deno.exit(await runTool(toolsByName[tool], args))
+            }
             if (args.length === 0 || wantsHelp(args)) {
                 // the tool's own --help is the useful one; this is a thin wrapper
                 Deno.exit(await runTool(toolsByName[tool], ["--help"]))
