@@ -405,9 +405,10 @@ for (const channel of reader.channelsById.values()) {
         eligible.push({ channel, schema, convert, name: mapping.get(channel.topic) })
         continue
     }
-    // A raw-LCM channel (web_ctrl writes these, with the type in its metadata) is
-    // already what a memory2 blob holds, so its bytes go straight in.
-    const lcmType = channel.metadata?.get?.("lcm_type")
+    // A raw-LCM channel (web_ctrl writes these, with the type in its metadata; dimos's
+    // recorder ends the topic with it, "dimos/<name>/<pkg>.<Type>") is already what a
+    // memory2 blob holds, so its bytes go straight in.
+    const lcmType = channel.metadata?.get?.("lcm_type") ?? channel.topic.split("/").at(-1)
     if (channel.messageEncoding === "lcm" && /^\w+\.\w+$/.test(lcmType ?? "")) {
         const [pkg, type] = lcmType.split(".")
         const payloadModule = `dimos.msgs.${pkg}.${type}.${type}`
