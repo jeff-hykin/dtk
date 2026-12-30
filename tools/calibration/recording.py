@@ -132,7 +132,45 @@ def interpolate_pose(history, timestamp, max_gap=.25):
     return T
 
 
-def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False):
+def resolve_tf_at(edges, history, source, target, timestamp):
+    """Evaluate a TF tree at a sensor time; dynamic edges require bounded interpolation."""
+    graph = {}
+    parents = {}
+    for parent, child in edges:
+        if child in parents and parents[child] != parent:
+            raise ValueError(f"Ambiguous TF parents for {child!r}")
+        parents[child] = parent
+        graph.setdefault(child, []).append((parent, (parent, child), False))
+        graph.setdefault(parent, []).append((child, (parent, child), True))
+    queue = deque([(source, [])]); seen = set()
+    while queue:
+        frame, path = queue.popleft()
+        if frame == target:
+            result = np.eye(4)
+            for key, inverse in path:
+                values = edges[key]
+                if len(values) == 1:
+                    matrix = values[0]
+                else:
+                    unique = {}
+                    for ts, value in history.get(key, []):
+                        if ts in unique and not np.allclose(unique[ts], value, atol=1e-6):
+                            raise ValueError(f"Conflicting TF poses at timestamp {ts} on {key}")
+                        unique[ts] = value
+                    matrix = interpolate_pose(sorted(unique.items()), timestamp)
+                result = (np.linalg.inv(matrix) if inverse else matrix) @ result
+            return result
+        if frame in seen:
+            continue
+        seen.add(frame)
+        queue.extend((other, path+[(key, inverse)]) for other, key, inverse in graph.get(frame, [])
+                     if other not in seen)
+    raise ValueError(f"No TF path {source!r} -> {target!r}")
+
+
+def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, tolerance=0.04, clock="sensor", motion_compensate=False, map_body_frame=None):
+    if map_body_frame and motion_compensate:
+        raise ValueError("Static-map alignment and scan motion compensation are separate modes")
     decoder = Decoder()
     with open(path, "rb") as file:
         reader = make_reader(file)
@@ -156,6 +194,12 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
             lidar = topic(lidar)
         if kinds[camera] not in ("Image", "CompressedImage", "CompressedVideo") or kinds[lidar] != "PointCloud2":
             raise ValueError("Expected an image stream and a PointCloud2 stream")
+        if map_body_frame:
+            count = sum(summary.statistics.channel_message_counts.get(c.id, 0)
+                        for c in channels.values() if c.topic == lidar)
+            if count != 1:
+                raise ValueError("Static-map mode requires exactly one map message in the recording")
+        map_points = None
         t0 = summary.statistics.message_start_time + int(start * 1e9)
         end = min(t0 + int(seconds * 1e9), summary.statistics.message_end_time + 1)
         if end <= t0:
@@ -171,7 +215,7 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
         # Include earlier TF and CameraInfo, which may only be published once.
         for schema, channel, message in reader.iter_messages(topics=topics, end_time=end):
             k = kinds[channel.topic]
-            if k in ("Image", "CompressedImage", "PointCloud2") and message.log_time < t0:
+            if k in ("Image", "CompressedImage", "PointCloud2") and message.log_time < t0 and not (map_body_frame and channel.topic == lidar):
                 continue
             if channel.topic == camera and k != "CompressedVideo" and message.log_time < next_frame:
                 continue
@@ -207,6 +251,11 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 next_frame = message.log_time + step
             elif channel.topic == lidar:
                 clouds.append((stamp(obj, message.log_time, clock), message.log_time, obj.header.frame_id))
+                if map_body_frame:
+                    map_points = points(obj)
+                    # Fixed metric voxel sampling bounds memory without choosing geometry by a seed.
+                    _, ids = np.unique(np.floor(map_points / .05).astype(np.int64), axis=0, return_index=True)
+                    map_points = map_points[ids]
             elif k == "TFMessage":
                 for transform in obj.transforms:
                     key = (transform.header.frame_id, transform.child_frame_id)
@@ -221,6 +270,27 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 infos.append(obj)
         if not cameras or not clouds:
             raise ValueError("No camera/LiDAR messages in selected window")
+        if map_body_frame:
+            paired = []
+            for ts, logged, bgr, frame in cameras:
+                matrix = resolve_tf_at(edges, tf_history, clouds[0][2], map_body_frame, ts)
+                xyz = map_points @ matrix[:3, :3].T + matrix[:3, 3]
+                distance = np.linalg.norm(xyz, axis=1)
+                xyz = xyz[(distance > .5) & (distance < 40)]
+                if len(xyz) < 80:
+                    raise ValueError("Too few map points near the camera pose; check localization/frame semantics")
+                paired.append(dict(ts=ts, image=bgr, camera_frame=frame, lidar_frame=map_body_frame,
+                                   points=xyz, dt=0., motion_estimates=[], motion_compensated=False,
+                                   map_aligned=True, map_source_frame=clouds[0][2],
+                                   T_body_map=matrix.tolist()))
+            if len(paired) < 6:
+                raise ValueError("Need >=6 decoded camera frames for static-map calibration")
+            if len({(p["image"].shape, p["camera_frame"]) for p in paired}) != 1:
+                raise ValueError("Camera resolution or frame changes within window")
+            # Require a constant mounting transform independently of map localization.
+            resolve_tf(edges, map_body_frame, paired[0]["camera_frame"])
+            matching = [i for i in infos if i.header.frame_id == paired[0]["camera_frame"]]
+            return paired, edges, matching[-1] if matching else None, camera, lidar
         clouds.sort()
         times = [c[0] for c in clouds]
         paired = []

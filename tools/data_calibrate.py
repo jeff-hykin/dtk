@@ -124,11 +124,12 @@ def parser():
     p.add_argument("recording")
     p.add_argument("camera")
     p.add_argument("--lidar", help="PointCloud2 stream; automatic if exactly one")
+    p.add_argument("--map-body-frame", help="Explicit static-map mode: transform the single map cloud into this body frame at each image timestamp; localization remains unverified")
     p.add_argument("--rectify-fov", type=float, help="Use a fixed FOV rectification/depth bank for every initialization (diagnostic control)")
     p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
     p.add_argument("--fov", type=float, help="Initialize a zero-distortion fisheye from horizontal FOV in degrees, ignoring CameraInfo")
     p.add_argument("--transform", help="JSON containing T_camera_lidar, independent of intrinsics")
-    p.add_argument("--initial", help="Calibration JSON; accepts old M20 ChArUco JSON")
+    p.add_argument("--initial", help="Calibration JSON with K, D, image dimensions and distortion model")
     p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
     p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
@@ -206,9 +207,12 @@ def main(argv=None):
     if args.frames < 6 or args.seconds <= 0 or args.start < 0 or args.max_dt <= 0 or args.iterations < 1 or args.max_nfev < 1 or args.points_per_tile < 80 or args.tile_size < 128:
         p.error("Need frames>=6, seconds/max-dt/iterations/max-nfev>0, start>=0, points-per-tile>=80, tile-size>=128")
     pairs, edges, info, camera, lidar = read_recording(args.recording, args.camera, args.lidar,
-        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock, motion_compensate=args.motion_compensate)
+        frames=args.frames, seconds=args.seconds, start=args.start, tolerance=args.max_dt, clock=args.clock, motion_compensate=args.motion_compensate, map_body_frame=args.map_body_frame)
     h, w = pairs[0]["image"].shape[:2]
-    print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
+    if args.map_body_frame:
+        print(f"{camera}: {w}x{h}, {len(pairs)} images aligned to {lidar} through TF (localization unverified)", flush=True)
+    else:
+        print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
     K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
     if args.inspect:
         print(json.dumps(dict(width=w, height=h, K=K.ravel().tolist(), D=D.tolist(),
@@ -256,7 +260,9 @@ def main(argv=None):
     status = "candidate" if improved and all(r["status"] == "candidate" for r in reports) else "rejected"
     motion_values = [m["pixel_displacement_estimate"] for m in motion_diagnostics if m["pixel_displacement_estimate"] is not None]
     motion_warning = None
-    if len(motion_values) < len(pairs)*.8:
+    if args.map_body_frame:
+        motion_warning = "Static-map localization accuracy has not been independently validated"
+    elif len(motion_values) < len(pairs)*.8:
         motion_warning = "Insufficient odometry coverage to assess synchronization motion error"
     elif not args.motion_compensate and np.percentile(motion_values,95) > 5:
         motion_warning = "Estimated synchronization motion displacement exceeds 5 pixels; compensate motion or use a slower/static window"
@@ -267,6 +273,9 @@ def main(argv=None):
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
                   fixed_rectification_fov=args.rectify_fov,
+                  point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
+                  map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],
+                                      T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,
                   clock=args.clock, motion_compensated=args.motion_compensate, max_dt_seconds=max(abs(p["dt"]) for p in pairs),
                   sampled_timestamps=[p["ts"] for p in pairs], iterations=reports, held_out=final_comparison,
                   limitations=["Local refinement around seed; learned depth bias can mimic distortion.",

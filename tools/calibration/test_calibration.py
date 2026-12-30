@@ -244,3 +244,32 @@ def test_monotonic_parameterization_retains_a_gradient():
     assert (b[1]-a[1])/1e-6 > .01
     _,seed,_=g.unpack(np.zeros(6))
     np.testing.assert_allclose(seed,np.zeros(4),atol=1e-12)
+
+
+def test_map_tf_chain_interpolates_multiple_moving_ancestors():
+    from calibration.recording import resolve_tf_at
+    a=np.eye(4);b=np.eye(4);b[0,3]=2
+    c=np.eye(4);c[1,3]=3
+    d=c.copy();d[1,3]=5
+    mounting=np.eye(4);mounting[2,3]=.4
+    edges={('world','premap'):[a,b],('world','body'):[c,d],('body','camera_optical'):[mounting]}
+    history={('world','premap'):[(100,a),(100.2,b)],('world','body'):[(100,c),(100.2,d)]}
+    transform=resolve_tf_at(edges,history,'premap','camera_optical',100.1)
+    np.testing.assert_allclose(transform[:3,3],[1,-4,-.4],atol=1e-10)
+    reverse=resolve_tf_at(edges,history,'camera_optical','premap',100.1)
+    np.testing.assert_allclose(reverse@transform,np.eye(4),atol=1e-10)
+    with pytest.raises(ValueError,match='extrapolation'):
+        resolve_tf_at(edges,history,'premap','camera_optical',99)
+    with pytest.raises(ValueError,match='No TF path'):
+        resolve_tf_at(edges,history,'unknown','camera_optical',100.1)
+    history[('world','body')].append((100,c+np.eye(4)))
+    with pytest.raises(ValueError,match='Conflicting TF'):
+        resolve_tf_at(edges,history,'premap','camera_optical',100.1)
+
+
+def test_map_mode_requires_explicit_unique_tf_parent():
+    from calibration.recording import resolve_tf_at
+    with pytest.raises(ValueError,match='Ambiguous TF parents'):
+        resolve_tf_at({('a','body'):[np.eye(4)],('b','body'):[np.eye(4)]},{},'a','body',100.)
+    with pytest.raises(ValueError,match='separate modes'):
+        read_recording('unused.mcap','camera',map_body_frame='body',motion_compensate=True)

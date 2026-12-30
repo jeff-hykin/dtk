@@ -24,7 +24,7 @@ Supports raw/compressed images, continuous H.264/H.265 video, PointCloud2, Camer
 and TF encoded as DimOS LCM or ROS2 CDR. Video is decoded sequentially from the
 beginning to preserve references; initial packets before the first decodable keyframe
 are skipped. Sensor timestamps drive pairing; `--clock log` is an explicit alternative.
-Default timestamp tolerance is 40 ms. No motion compensation or scan deskew is done.
+Default timestamp tolerance is 40 ms. Rigid-cloud motion compensation is opt-in; no per-point scan deskew is done.
 Use slow/static scenes and correctly framed clouds; do not use world-frame points
 with a fixed mounting transform.
 
@@ -105,3 +105,24 @@ the exact lower bound on k2. This retains a nonzero gradient where hard clipping
 previously flattened an optimizer direction. The k2 search coordinate is latent;
 it is not an additive physical-coefficient increment. Approaching the constraint
 still requires independent validation and is reported explicitly.
+
+
+## Static map recordings
+
+For recordings with one world-frame map and time-varying localization TF, use
+`--lidar loaded_map --map-body-frame base_link`. This explicitly transforms the
+map into the chosen body frame at each image sensor timestamp, then uses the
+constant optical-camera mounting transform. It requires exactly one map message,
+a connected TF tree, unique parents and bounded interpolation of every moving edge.
+Missing poses, extrapolation, conflicting duplicate timestamps and gaps >0.25 s
+fail rather than silently reusing the map at an unrelated timestamp.
+
+Map points are voxel sampled at 5 cm and cropped to 0.5–40 m around the body.
+Saved results include the point frame and per-image map transforms. The map timestamp
+is not treated as a synchronized scan timestamp. Do not combine this option with
+`--motion-compensate`. The edge diagnostic accepts the same map option.
+
+This mode is experimental: accumulated maps can contain stale surfaces, occluded
+points and localization errors. Map-mode fits are rejected for deployment until
+localization and geometric accuracy have independent evidence; fitting a map does
+not itself validate either. A map built using inaccurate poses can bias intrinsics.

@@ -69,10 +69,11 @@ def main():
     p.add_argument('recording');p.add_argument('camera');p.add_argument('calibrations',nargs='+')
     p.add_argument('--start',type=float,default=30);p.add_argument('--seconds',type=float,default=30)
     p.add_argument('--motion-compensate',action='store_true')
+    p.add_argument('--map-body-frame',help='Align a single static map through TF at each image timestamp')
     p.add_argument('--frames',type=int,default=16);p.add_argument('--out',type=Path,required=True)
     a=p.parse_args()
     a.out.mkdir(parents=True,exist_ok=False)
-    pairs,_,_,_,_=read_recording(a.recording,a.camera,frames=a.frames,start=a.start,seconds=a.seconds,motion_compensate=a.motion_compensate)
+    pairs,_,_,_,_=read_recording(a.recording,a.camera,frames=a.frames,start=a.start,seconds=a.seconds,motion_compensate=a.motion_compensate,map_body_frame=a.map_body_frame)
     calibrations=[json.loads(Path(x).read_text()) for x in a.calibrations]
     results=[]
     for i,pair in enumerate(pairs):
@@ -83,7 +84,7 @@ def main():
             overlay=pair['image'].copy()
             for xy in uv.astype(int): cv2.circle(overlay,tuple(xy),2,(0,255,255),-1)
             cv2.imwrite(str(a.out/f'candidate_{j}_frame_{i:03d}.jpg'),overlay)
-    report=dict(status='diagnostic_only',motion_compensated=a.motion_compensate,window=[a.start,a.start+a.seconds],results=results,
+    report=dict(status='diagnostic_only',map_body_frame=a.map_body_frame,motion_compensated=a.motion_compensate,window=[a.start,a.start+a.seconds],results=results,
                 thresholds=dict(median_pixels=5,minimum_occupied_cells=10,minimum_peripheral_points=30),
                 limitations=['Texture edges and sparse LiDAR boundaries are ambiguous.',
                              'Static scene and synchronized sensors required; motion can invalidate comparison.',
