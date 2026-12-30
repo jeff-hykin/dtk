@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from calibration.edges import (MIN_CELLS, MIN_PERIPHERAL, MIN_SCORED, boundary_points,
-                               compare_baseline, passes_boundary_check, score)
+                               compare_baseline, failure_counts, passes_boundary_check, score)
 from calibration.fit import tile_image, tile_rotations
 from calibration.recording import read_recording
 from calibration.stability import compare
@@ -144,7 +144,8 @@ def check_candidate(candidate, pairs, measurements):
               and paired['status'] == 'improved' and paired['absolute_check_passed']
               and passing > len(rows)/2 and len(rows) >= MIN_SCORED)
     return dict(passed=passed, landmarks=geometry, paired_edges=paired, edges=rows,
-                passing_frames=passing, failed_frames=len(rows)-passing)
+                passing_frames=passing, failed_frames=len(rows)-passing,
+                failure_counts=failure_counts(rows, len(pairs)))
 
 
 def examples(folder, pairs, candidate, render):

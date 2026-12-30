@@ -100,15 +100,19 @@ def inspect_coverage(pairs, models):
     return results
 
 
-def score(points, bgr, calibration):
+def edge_distances(bgr):
+    gray = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (5, 5), 1)
+    return distance_transform_edt(cv2.Canny(gray, 60, 150) == 0)
+
+
+def score(points, bgr, calibration, *, distances=None):
     h, w = bgr.shape[:2]
     uv, keep = project_visible(points, bgr.shape, calibration)
     uv = uv[keep]
     if len(uv) < MIN_RETURNS:
         return dict(status='insufficient_edges', points=len(uv)), uv
-    gray = cv2.GaussianBlur(cv2.cvtColor(bgr,cv2.COLOR_BGR2GRAY),(5,5),1)
-    edges = cv2.Canny(gray,60,150)
-    distances = distance_transform_edt(edges == 0)
+    if distances is None:
+        distances = edge_distances(bgr)
     def sampled(offset):
         q = uv + offset
         return map_coordinates(distances,[q[:,1],q[:,0]],order=1,mode='nearest')
@@ -127,14 +131,73 @@ def score(points, bgr, calibration):
                 better_than_all_controls=bool(np.median(error)<min(controls))), uv
 
 
+def boundary_failures(row):
+    if row.get("median_px") is None:
+        return ["unscored"]
+    failures = []
+    if not row["median_px"] <= 5:
+        failures.append("median")
+    if row.get("occupied_cells", 0) < MIN_CELLS:
+        failures.append("grid")
+    if row.get("peripheral_points", 0) < MIN_PERIPHERAL:
+        failures.append("periphery")
+    if not row.get("better_than_all_controls", False):
+        failures.append("controls")
+    return failures
+
+
 def passes_boundary_check(row):
-    return (row.get("median_px", np.inf) <= 5 and row.get("occupied_cells", 0) >= MIN_CELLS
-            and row.get("peripheral_points", 0) >= MIN_PERIPHERAL and row.get("better_than_all_controls", False))
+    return not boundary_failures(row)
+
+
+def failure_counts(rows, total_frames):
+    """A frame can fail several criteria. Count single-cause failures separately."""
+    criteria = ("median", "grid", "periphery", "controls", "unscored")
+    failures = [boundary_failures(row) for row in rows]
+    if total_frames < len(failures):
+        raise ValueError("More scored frames than sampled frames")
+    failures.extend([["unscored"]] * (total_frames - len(failures)))
+    return dict(any_failure=sum(bool(f) for f in failures),
+                by_reason={k: sum(k in f for f in failures) for k in criteria},
+                only_reason={k: sum([k] == f for f in failures) for k in criteria})
+
+
+def paired_regions(before_uv, after_uv, distances):
+    """Assign regions once in the baseline and compare identical returns in each."""
+    h, w = distances.shape
+    outer = np.max(np.abs(2*before_uv/[w, h]-1), axis=1) > .65
+    a, b = [map_coordinates(distances, xy.T[::-1], order=1, mode="nearest")
+            for xy in (before_uv, after_uv)]
+    result = {}
+    for key, mask in (("center", ~outer), ("periphery", outer)):
+        x, y = a[mask], b[mask]
+        result[key] = dict(points=len(x),
+                           before_px=float(np.median(x)) if len(x) else None,
+                           after_px=float(np.median(y)) if len(y) else None,
+                           before_failed_points=int((x > 5).sum()),
+                           after_failed_points=int((y > 5).sum()))
+    return result
+
+
+def regional_summary(rows):
+    summary = {}
+    for name in ("center", "periphery"):
+        values = [r["paired_regions"][name] for r in rows if "paired_regions" in r]
+        supported = [r for r in values if r["points"]]
+        summary[name] = dict(
+            frames=len(supported), points=sum(r["points"] for r in supported),
+            before_failed_points=sum(r["before_failed_points"] for r in supported),
+            after_failed_points=sum(r["after_failed_points"] for r in supported),
+            before_px=float(np.median([r["before_px"] for r in supported])) if supported else None,
+            after_px=float(np.median([r["after_px"] for r in supported])) if supported else None)
+    return summary
 
 
 def summarize_paired(rows, total_frames):
     passing = sum(passes_boundary_check(row["candidate"]) for row in rows)
     result = dict(frames=rows, total_frames=total_frames, unscored_frames=total_frames-len(rows),
+                  failure_counts=failure_counts([row["candidate"] for row in rows], total_frames),
+                  paired_regions=regional_summary(rows),
                   passing_frames=passing, failed_frames=total_frames-passing,
                   absolute_check_passed=passing > total_frames/2 and len(rows) >= MIN_SCORED)
     if len(rows) < MIN_SCORED:
@@ -157,8 +220,13 @@ def compare_baseline(pairs, baseline, candidate):
         shared = visible & project_visible(boundary, image.shape, candidate)[1]
         if shared.sum() < MIN_RETURNS:
             continue
-        before, after = [score(boundary[shared], image, model)[0] for model in (baseline, candidate)]
-        rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()), before=before['median_px'],
+        distances = edge_distances(image)
+        before, uv0 = score(boundary[shared], image, baseline, distances=distances)
+        after, uv1 = score(boundary[shared], image, candidate, distances=distances)
+        if len(uv0) != shared.sum() or len(uv1) != shared.sum():
+            raise ValueError("Projection visibility changed while scoring shared LiDAR returns")
+        rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()),
+                         paired_regions=paired_regions(uv0, uv1, distances), before=before['median_px'],
                          after=after['median_px'], baseline=before, candidate=after))
     return dict(summarize_paired(rows, len(pairs)), baseline_coverage=coverage_bound(counts),
                 sampled_timestamps=[pair['ts'] for pair in pairs])
@@ -188,8 +256,9 @@ def main(argv=None):
     results=[]
     for i,pair in enumerate(pairs):
         boundary=boundary_points(pair)
+        distances = edge_distances(pair['image'])
         for j,c in enumerate(calibrations):
-            diagnostic,uv=score(boundary,pair['image'],c)
+            diagnostic,uv=score(boundary,pair['image'],c, distances=distances)
             results.append(dict(frame=i,timestamp=pair['ts'],calibration=a.calibrations[j],**diagnostic))
             overlay=pair['image'].copy()
             for xy in uv.astype(int): cv2.circle(overlay,tuple(xy),2,(0,255,255),-1)
@@ -201,6 +270,9 @@ def main(argv=None):
                 limitations=['Texture edges and sparse LiDAR boundaries are ambiguous.',
                              'Static scene and synchronized sensors required; motion can invalidate comparison.',
                              'This diagnostic is independent of Depth Anything but is not certified ground truth.'])
+    report["failure_counts"] = {
+        path: failure_counts([r for r in results if r["calibration"] == path], len(pairs))
+        for path in set(a.calibrations)}
     (a.out/'report.json').write_text(json.dumps(report,indent=2)+'\n')
     print(a.out/'report.json')
 
