@@ -5,11 +5,12 @@ mesh's faces: every spot of the face (its center and six points toward its corne
 mesh's face in its plane, facing the same way or painted differently (with --flipped, also a flipped back in the same
 paint). Glass, lights, chrome and mirrors are never touched. Of two stacked faces the one in the higher paint stays,
 by one order of the model's paints (no patchwork): paints whose stacked faces mostly face out of the model first, then
-named paints over a generic , then the paint covering more of the model. Inner shells (a body modeled
+named paints over a generic `material_N`, then the paint covering more of the model. Inner shells (a body modeled
 twice): a paint lying under another within --near (2 cm) at least 3 times as often as the other way round loses too.
 A lower face wholly covered by faces that stay is deleted (--fix); one only partly covered is cut to what they leave
 uncovered (in its plane, retriangulated); a face that would open a hole is kept. Each file is copied to
-~/.cache/recording2sim/backups/<asset>/<time>/ first. Then , and  for each zone using it (the scene's paints and texture coordinates are made per mesh). Some downloaded
+~/.cache/recording2sim/backups/<asset>/<time>/ first. Then `scene_ws.py WS model-sync ASSET`, and `scene_ws.py WS
+looks zone_<Z>` for each zone using it (the scene's paints and texture coordinates are made per mesh). Some downloaded
 models are past saving this way (car_pickup*: near-copies 1-3 mm apart): check a render, and swap the model if needed.
 
 things: two objects under <root>/things are duplicates when their collision hulls' boxes agree (centers within
