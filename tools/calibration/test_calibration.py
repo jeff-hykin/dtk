@@ -273,3 +273,99 @@ def test_map_mode_requires_explicit_unique_tf_parent():
         resolve_tf_at({('a','body'):[np.eye(4)],('b','body'):[np.eye(4)]},{},'a','body',100.)
     with pytest.raises(ValueError,match='separate modes'):
         read_recording('unused.mcap','camera',map_body_frame='body',motion_compensate=True)
+
+
+def test_spherical_epipolar_known_motion_and_heldout_recovery():
+    from calibration.motion_fit import epipolar_errors,fit_tracks
+    rng=np.random.default_rng(201)
+    tracks=[]
+    for i in range(16):
+        relative=np.eye(4)
+        relative[:3,:3]=Rotation.from_rotvec(rng.normal(0,.18,3)).as_matrix()
+        relative[:3,3]=rng.normal(0,.4,3)
+        xyz=rng.uniform([-4,-3,2],[4,3,8],size=(150,3))
+        other=xyz@relative[:3,:3].T+relative[:3,3]
+        first=project(xyz,K,D,'equidistant');second=project(other,K,D,'equidistant')
+        np.testing.assert_allclose(epipolar_errors(first,second,relative,K,D),0,atol=1e-8)
+        tracks.append(dict(first=first,second=second,relative=relative,frame=i,next_frame=i+1))
+    seed=K.copy();seed[0,0]*=1.05;seed[1,1]*=.95;seed[:2,2]+=[3,-4]
+    k,d,report=fit_tracks(tracks,seed,D+[.01,0,0,0],(480,640))
+    assert report['optimizer_success']
+    assert set(report['training_frames']).isdisjoint(report['held_out_frames'])
+    assert report['after']['median_sampson_px']<1e-4
+    np.testing.assert_allclose(k,K,atol=.01)
+    np.testing.assert_allclose(d,D,atol=1e-4)
+
+
+def test_epipolar_pixel_residual_does_not_shrink_with_focal_length():
+    from calibration.motion_fit import epipolar_errors
+    relative=np.eye(4);relative[0,3]=.5
+    errors=[]
+    for focal in [200,400,800]:
+        k=np.array([[focal,0,320],[0,focal,240],[0,0,1.]])
+        errors.append(abs(epipolar_errors(np.array([[320.,240]]),np.array([[300.,243]]),relative,k,np.zeros(4))[0]))
+    np.testing.assert_allclose(errors,3,atol=.02)
+
+
+def test_fisheye_inverse_stays_on_optical_axis_branch():
+    from calibration.fit import inverse_domain,inverse_domain_excess
+    d=np.array([-.086,.003,0.,0.])
+    limit,maximum=inverse_domain(d)
+    angles=np.linspace(0,limit-.01,200)
+    unit=np.column_stack([np.sin(angles),np.zeros(len(angles)),np.cos(angles)])
+    uv=project(unit,K,d,'equidistant')
+    recovered,valid=rays(uv,K,d,'equidistant',return_valid=True)
+    assert valid.all()
+    np.testing.assert_allclose(recovered,unit,atol=1e-7)
+    outside=np.array([[K[0,2]+K[0,0]*(maximum+.1),K[1,2]]])
+    _,valid=rays(outside,K,d,'equidistant',return_valid=True)
+    assert not valid[0]
+    assert inverse_domain_excess(outside,K,d)[0]>0
+
+
+def test_relative_odometry_excludes_global_localization_corrections():
+    from calibration.recording import resolve_tf_at
+    a=np.eye(4);b=np.eye(4);b[0,3]=.2
+    correction=np.eye(4);correction[1,3]=5
+    edges={('world','map'):[a,correction],('map','base_link'):[a,b]}
+    history={('world','map'):[(100,a),(100.2,correction)],('map','base_link'):[(100,a),(100.2,b)]}
+    body_from_odom=resolve_tf_at(edges,history,'map','base_link',100.1)
+    np.testing.assert_allclose(body_from_odom[:3,3],[-.1,0,0],atol=1e-10)
+
+
+def test_motion_clock_offset_recovery_on_accelerating_trajectory():
+    from calibration.motion_fit import fit_tracks
+    from calibration.recording import interpolate_pose
+    history=[]
+    for ts in np.arange(99.5,105,.025):
+        u=ts-100
+        pose=np.eye(4)
+        pose[:3,:3]=Rotation.from_rotvec([.15*np.sin(2*u),.2*np.cos(3*u),.25*np.sin(1.3*u)]).as_matrix()
+        pose[:3,3]=[.4*np.sin(2*u),.3*np.cos(2.5*u),.2*u+.2*np.sin(3*u)]
+        history.append((ts,pose))
+    rng=np.random.default_rng(901);tracks=[]
+    offset=.08
+    for i in range(16):
+        a=100.2+i*.2;b=a+.2
+        relative=np.linalg.inv(interpolate_pose(history,b+offset)) @ interpolate_pose(history,a+offset)
+        xyz=rng.uniform([-2,-2,3],[2,2,7],(80,3));other=xyz@relative[:3,:3].T+relative[:3,3]
+        tracks.append(dict(first=project(xyz,K,D,'equidistant'),second=project(other,K,D,'equidistant'),
+                           relative=relative,frame=i,next_frame=i+1,timestamps=[a,b]))
+    epoch=1_790_000_000.
+    history=[(ts+epoch,pose) for ts,pose in history]
+    for t in tracks:t['timestamps']=[ts+epoch for ts in t['timestamps']]
+    k,d,report=fit_tracks(tracks,K,D,(480,640),pose_history=history,mounting=np.eye(4))
+    assert report['optimizer_success']
+    assert abs(report['clock_offset_seconds']-offset)<.001
+    assert report['after']['median_sampson_px']<.001
+
+
+def test_multistart_geometry_uses_identical_physical_domains():
+    a=K.copy();b=K.copy();a[0,0]=a[1,1]=640/np.deg2rad(140);b[0,0]=b[1,1]=640/np.deg2rad(172)
+    ga=Geometry(a,np.zeros(4),np.eye(4),(480,640),common_domain=True)
+    gb=Geometry(b,np.zeros(4),np.eye(4),(480,640),common_domain=True)
+    np.testing.assert_allclose(ga.unpack(ga.start)[0],a)
+    np.testing.assert_allclose(gb.unpack(gb.start)[0],b)
+    for value in [ga.lower,ga.upper,(ga.lower+ga.upper)/2]:
+        ka,da,_=ga.unpack(value);kb,db,_=gb.unpack(value)
+        np.testing.assert_allclose(ka,kb);np.testing.assert_allclose(da,db)

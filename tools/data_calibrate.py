@@ -125,6 +125,7 @@ def parser():
     p.add_argument("camera")
     p.add_argument("--lidar", help="PointCloud2 stream; automatic if exactly one")
     p.add_argument("--map-body-frame", help="Explicit static-map mode: transform the single map cloud into this body frame at each image timestamp; localization remains unverified")
+    p.add_argument("--common-domain", action="store_true", help="Use a shared physical fisheye search domain across FOV starts (automatic with --fovs)")
     p.add_argument("--rectify-fov", type=float, help="Use a fixed FOV rectification/depth bank for every initialization (diagnostic control)")
     p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
     p.add_argument("--fov", type=float, help="Initialize a zero-distortion fisheye from horizontal FOV in degrees, ignoring CameraInfo")
@@ -169,7 +170,7 @@ def main(argv=None):
             p.error("--fovs needs at least two different FOVs between 30 and 210")
         args.out.mkdir(parents=True, exist_ok=False)
         original = list(sys.argv[1:] if argv is None else argv)
-        child_args = []
+        child_args = ["--common-domain"]
         skip = False
         for item in original:
             if skip:
@@ -214,6 +215,8 @@ def main(argv=None):
     else:
         print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
     K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
+    if args.common_domain and model != "equidistant":
+        raise ValueError("Common FOV search domain requires an equidistant camera")
     if args.inspect:
         print(json.dumps(dict(width=w, height=h, K=K.ravel().tolist(), D=D.tolist(),
                               T_camera_lidar=T.tolist(), distortion_model=model), indent=2))
@@ -248,7 +251,7 @@ def main(argv=None):
         obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile)
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
-        geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics)
+        geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
         K, D, T, report = fit(obs, geometry, args.max_nfev)
         reports.append(report)
         print(json.dumps(report, indent=2), flush=True)
@@ -272,7 +275,7 @@ def main(argv=None):
                   distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
-                  fixed_rectification_fov=args.rectify_fov,
+                  fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
                   point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
                   map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],
                                       T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,

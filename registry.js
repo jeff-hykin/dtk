@@ -294,7 +294,7 @@ export const tools = [
         kind: "python",
         description: "Refine camera intrinsics/distortion against synchronized LiDAR using Depth Anything V2, with fisheye perspective tiles and held-out diagnostics",
         entry: "tools/data_calibrate.py",
-        extraFiles: ["tools/calibration/__init__.py", "tools/calibration/recording.py", "tools/calibration/fit.py", "tools/calibration/stability.py", "tools/calibration/edges.py"],
+        extraFiles: ["tools/calibration/__init__.py", "tools/calibration/recording.py", "tools/calibration/fit.py", "tools/calibration/stability.py", "tools/calibration/edges.py", "tools/calibration/motion_fit.py"],
         formats: ["mcap"],
         needsDimosModule: ["dimos/msgs/raw/sensor_msgs/PointCloud2.py"],
         withPackages: ["numpy", "scipy", "opencv-python-headless", "mcap", "mcap-ros2-support", "av", "torch", "transformers>=4.42,<5", "pillow"],

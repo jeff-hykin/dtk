@@ -126,3 +126,31 @@ This mode is experimental: accumulated maps can contain stale surfaces, occluded
 points and localization errors. Map-mode fits are rejected for deployment until
 localization and geometric accuracy have independent evidence; fitting a map does
 not itself validate either. A map built using inaccurate poses can bias intrinsics.
+
+
+## Motion-based geometric cross-check (experimental)
+
+`PYTHONPATH=tools python -m calibration.motion_fit recording.mcap front_camera
+--start 5 --seconds 40 --frames 48 --out motion_check` tracks mutual SIFT matches
+and fits spherical epipolar constraints using recorded camera motion. Currently
+this diagnostic uses the static-map reader and M20's `map <- base_link` odometry
+path. Global map-localization corrections are excluded from relative motion.
+Training and held-out pairs share no images. All FOV initializations search the
+same physical parameter domain; a seed-dependent domain can give misleading
+repeatability results. Pixel-space Sampson normalization prevents the objective
+from rewarding focal-length changes that merely shrink angular residuals.
+
+This is an additional diagnostic, not a replacement for independent geometric
+measurements. Incorrect mounting, synchronization, odometry, rolling shutter and
+moving objects can bias the result. Outputs always retain `accepted: false`.
+
+Fisheye inversion now stays on the invertible radial branch connected to the
+optical axis. Pixels outside that branch are marked unsupported, and optimization
+penalizes their domain excess. Projection comparisons include inverse support;
+a finite numerical direction from an invalid inverse is not valid coverage.
+
+The motion diagnostic's `--fit-clock-offset` jointly estimates a constant camera
+stamp offset within ±0.5 s against continuous odometry. Its sign is explicit:
+evaluate the pose at `camera_timestamp + clock_offset_seconds`. This is a diagnostic
+parameter, not a correction silently applied to other commands. A constant offset
+does not model rolling shutter, changing decode latency or per-point scan time.

@@ -25,22 +25,51 @@ def project(xyz, K, D, model):
     return cv2.projectPoints(xyz, np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
 
 
-def rays(uv, K, D, model):
+def inverse_domain(D):
+    """End of the invertible radial branch connected to the optical axis."""
+    roots=np.roots([9*D[3],7*D[2],5*D[1],3*D[0],1.])
+    positive=[float(r.real) for r in roots if abs(r.imag)<1e-9 and r.real>0]
+    limit=min(np.pi-.001,np.sqrt(min(positive)) if positive else np.pi-.001)
+    t2=limit*limit
+    radius=limit*(1+t2*(D[0]+t2*(D[1]+t2*(D[2]+t2*D[3]))))
+    return limit,radius
+
+
+def inverse_domain_excess(uv,K,D):
+    _,maximum=inverse_domain(D)
+    radius=np.linalg.norm((uv-K[:2,2])/[K[0,0],K[1,1]],axis=1)
+    return np.maximum(radius-maximum,0)*np.sqrt(K[0,0]*K[1,1])
+
+
+def rays(uv, K, D, model, return_valid=False):
     if model != "equidistant":
         xy = cv2.undistortPoints(np.asarray(uv, float).reshape(-1, 1, 2), K, D).reshape(-1, 2)
         xyz = np.column_stack([xy, np.ones(len(xy))])
-        return xyz / np.linalg.norm(xyz, axis=1)[:, None]
+        unit=xyz / np.linalg.norm(xyz, axis=1)[:, None]
+        return (unit,np.isfinite(unit).all(1)) if return_valid else unit
     xy = (uv - K[:2, 2]) / [K[0, 0], K[1, 1]]
     rd = np.linalg.norm(xy, axis=1)
-    theta = np.minimum(rd, np.pi - 0.01)
-    for _ in range(12):
-        t2 = theta * theta
-        fun = theta * (1 + t2 * (D[0] + t2 * (D[1] + t2 * (D[2] + t2 * D[3])))) - rd
-        der = 1 + t2 * (3*D[0] + t2 * (5*D[1] + t2 * (7*D[2] + t2 * 9*D[3])))
-        theta = np.clip(theta - fun / np.maximum(der, 0.05), 0, np.pi - 0.001)
+    limit,maximum=inverse_domain(D)
+    valid=rd<=maximum
+    desired=np.minimum(rd,maximum)
+    lower=np.zeros_like(rd);upper=np.full_like(rd,limit)
+    theta=np.minimum(desired,limit)
+    # Safeguarded Newton stays on the unique branch through the optical axis.
+    # Beyond its domain we return the boundary direction plus an invalid flag;
+    # optimization callers must penalize inverse_domain_excess explicitly.
+    for _ in range(32):
+        t2=theta*theta
+        fun=theta*(1+t2*(D[0]+t2*(D[1]+t2*(D[2]+t2*D[3]))))-desired
+        if np.all(abs(fun)<1e-12):
+            break
+        der=1+t2*(3*D[0]+t2*(5*D[1]+t2*(7*D[2]+t2*9*D[3])))
+        lower=np.where(fun<0,theta,lower);upper=np.where(fun>=0,theta,upper)
+        trial=theta-fun/np.maximum(der,1e-12)
+        trial=np.where((trial<=lower)|(trial>=upper),(lower+upper)/2,trial)
+        theta=np.where(abs(fun)<1e-12,theta,trial)
     out = np.column_stack([xy * (np.sin(theta) / np.maximum(rd, 1e-12))[:, None], np.cos(theta)])
     out[rd < 1e-12] = [0, 0, 1]
-    return out
+    return (out,valid) if return_valid else out
 
 
 def monotonic(D, angle):
@@ -101,6 +130,8 @@ class Observation:
         outside = (np.maximum(-uv, 0) + np.maximum(uv - (n-1), 0)).sum(1) / n
         outside += (np.maximum(-uv_raw, 0) / [w, h] + np.maximum(uv_raw - [w-1, h-1], 0)/[w, h]).sum(1)
         outside += np.maximum(0.05 - cosine, 0) + (1 - sample(self.valid.astype(float), uv))
+        if self.model == "equidistant":
+            outside += inverse_domain_excess(uv_raw,self.seed_K,self.seed_D)/max(h,w)
         return d, cosine, q, outside
 
 
@@ -152,15 +183,27 @@ def observations(pairs, K, D, T, model, infer, output, size=384, max_points=800)
 
 
 class Geometry:
-    def __init__(self, K, D, T, size, fit_extrinsics=False):
+    def __init__(self, K, D, T, size, fit_extrinsics=False, common_domain=False):
         self.K, self.D, self.T = K.copy(), D.copy(), T.copy()
+        self.reference_K=K.copy()
         self.h, self.w = size
         self.extrinsics = fit_extrinsics
         self.count = 12 if fit_extrinsics else 6
         self.bounds = np.array([0.22, 0.22, 0.06, 0.06, 0.12, 0.06] + ([0.12]*3 + [0.15]*3 if fit_extrinsics else []))
+        self.lower=-self.bounds.copy();self.upper=self.bounds.copy()
+        self.start=np.zeros(self.count)
+        if common_domain:
+            self.reference_K[0,0]=self.reference_K[1,1]=self.w/np.deg2rad(156)
+            self.reference_K[:2,2]=[(self.w-1)/2,(self.h-1)/2]
+            self.lower[:6]=[np.log(156/210),np.log(156/210),-.1,-.1,-.3,-.06]
+            self.upper[:6]=[np.log(156/90),np.log(156/90),.1,.1,.3,.06]
+            self.bounds=np.maximum(abs(self.lower),abs(self.upper))
+            self.start[:4]=[np.log(K[0,0]/self.reference_K[0,0]),np.log(K[1,1]/self.reference_K[1,1]),
+                            (K[0,2]-self.reference_K[0,2])/self.w,(K[1,2]-self.reference_K[1,2])/self.h]
+
 
     def unpack(self, x):
-        K, D, T = self.K.copy(), self.D.copy(), self.T.copy()
+        K, D, T = self.reference_K.copy(), self.D.copy(), self.T.copy()
         K[0, 0] *= np.exp(x[0]); K[1, 1] *= np.exp(x[1])
         K[0, 2] += x[2]*self.w; K[1, 2] += x[3]*self.h
         D[:2] += x[4:6]
@@ -205,9 +248,9 @@ def fit(observations, geometry, max_nfev=100):
     if len({o.frame for o in train}) < 4 or len({o.frame for o in held}) < 1:
         raise ValueError("Need >=4 training frames and >=1 held-out frame with enough visible LiDAR")
     n = geometry.count
-    x0 = np.r_[np.zeros(n), np.concatenate([affine_start(o, geometry.K, geometry.D, geometry.T) for o in train])]
-    lower = np.r_[-geometry.bounds, np.tile([-12, -10], len(train))]
-    upper = np.r_[geometry.bounds, np.tile([5, 10], len(train))]
+    x0 = np.r_[geometry.start, np.concatenate([affine_start(o, geometry.K, geometry.D, geometry.T) for o in train])]
+    lower = np.r_[geometry.lower, np.tile([-12, -10], len(train))]
+    upper = np.r_[geometry.upper, np.tile([5, 10], len(train))]
     x0 = np.clip(x0, lower + 1e-8, upper - 1e-8)
 
     def residual(x, regularize=True):
@@ -260,7 +303,7 @@ def fit(observations, geometry, max_nfev=100):
         warnings.append("Geometry is weakly observable after removing per-view depth scale/offset")
     if not fit_result.success:
         warnings.append("Optimizer did not converge")
-    if np.any(np.abs(fit_result.x[:n]) > geometry.bounds*0.95):
+    if np.any(fit_result.x[:n]-geometry.lower < .01*(geometry.upper-geometry.lower)) or np.any(geometry.upper-fit_result.x[:n] < .01*(geometry.upper-geometry.lower)):
         warnings.append("Geometry reached a search bound; seed may be wrong or fit underconstrained")
     if after["median_relative_inverse_range_error"] >= before["median_relative_inverse_range_error"]:
         warnings.append("Held-out error did not improve")
