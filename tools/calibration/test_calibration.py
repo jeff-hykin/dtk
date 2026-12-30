@@ -649,3 +649,10 @@ def test_line_refinement_rejects_texture_without_lidar():
     pairs = [dict(image=im, points=np.zeros((0, 3))) for _ in range(6)]
     with pytest.raises(ValueError, match="LiDAR boundary frames"):
         refine(pairs, K, D, np.eye(4), 'equidistant')
+
+
+def test_geometry_prefix_uses_sparse_pairs_but_excludes_holdout_and_future():
+    from data_calibrate import geometry_training_indices
+    # In the first M20 rear prefix, frames 2 and 5 lack dense depth tiles.
+    assert geometry_training_indices(10) == [0, 1, 2, 4, 5, 6, 8, 9]
+    assert geometry_training_indices(8) == [0, 1, 2, 4, 5, 6]

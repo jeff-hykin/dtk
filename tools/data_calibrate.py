@@ -184,6 +184,11 @@ def parser():
     return p
 
 
+def geometry_training_indices(limit):
+    """Independent of tile density. Never include future pairs or the depth holdout."""
+    return [i for i in range(limit) if i % 4 != 3]
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["lidar-landmarks"]:
@@ -281,6 +286,11 @@ def main(argv=None):
                 code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
             result_path = folder/"calibration.json"
             runs.append(dict(fov=seed, exit_code=code, result=str(result_path), log=str(args.out/f"seed_{index}.log")))
+            if not result_path.exists():
+                with Path(runs[-1]["log"]).open("rb") as stream:
+                    stream.seek(max(0, stream.seek(0, 2) - 4096))
+                    lines = stream.read().decode(errors="replace").strip().splitlines()
+                runs[-1]["error"] = lines[-1][:500] if lines else f"Fit exited with code {code}"
             if result_path.exists() and json.loads(result_path.read_text())["status"] == "candidate":
                 candidates.append(str(result_path))
         from calibration.stability import compare
@@ -288,6 +298,8 @@ def main(argv=None):
         report = dict(status="unvalidated" if stability["status"] == "consistent" and len(candidates)==len(seeds) else "rejected",
                       runs=runs, stability=stability, accepted=False,
                       reason="Independent geometric validation is required even when seed projections agree.")
+        if any("error" in run for run in runs):
+            report["reason"] = "One or more initializations failed before producing parameters. See runs[].error"
         if args.auto:
             from calibration.edges import main as evaluate_edges, passes_boundary_check
             available = [run["result"] for run in runs if Path(run["result"]).is_file()]
@@ -408,7 +420,8 @@ def main(argv=None):
                 raise ValueError("Surface tracks require a fixed pinhole mount and --motion-compensate")
             from calibration.surface_tracks import collect
             surface_tracks = collect(pairs, K, D, T, model, span=args.track_span)
-        def fit_candidate(items):
+        def fit_candidate(items, limit):
+            frames = geometry_training_indices(limit)
             start = None
             if args.radial_search:
                 from calibration.lens import RadialGeometry, radial_search
@@ -428,11 +441,12 @@ def main(argv=None):
                     start = np.clip(start, geometry.lower, geometry.upper)
                 search["initial_parameters"] = start.tolist()
             k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks, start)
+            diagnostics["geometry_training_pairs"] = len(frames)
+            diagnostics["pairs_without_depth_tiles"] = sorted(set(frames) - {o.frame for o in items})
             if args.radial_search:
                 diagnostics["radial_search"] = search
             if args.line_boundaries:
                 from calibration.line_boundaries import refine as refine_lines
-                frames = sorted({o.frame for o in items if o.frame % 4 != 3})
                 k, d, evidence = refine_lines([pairs[i] for i in frames], k, d, transform, model, args.max_nfev)
                 diagnostics["line_boundaries"] = evidence
                 if evidence["warnings"]:
@@ -440,7 +454,6 @@ def main(argv=None):
                     diagnostics["status"] = "rejected"
             if args.boundary_contrast:
                 from calibration.contrast import boundary_points, distance_field, refine as refine_contrast
-                frames = sorted({o.frame for o in items if o.frame % 4 != 3})
                 samples = ((boundary_points(pairs[i]), distance_field(pairs[i]["image"])) for i in frames)
                 k, evidence = refine_contrast(samples, k, d, transform, model)
                 diagnostics["boundary_contrast"] = evidence
@@ -449,14 +462,13 @@ def main(argv=None):
                     diagnostics["warnings"].append("Boundary contrast reached a search bound")
             if args.boundary_refinement:
                 from calibration.boundary_fit import refine as refine_boundaries
-                training_frames = sorted({o.frame for o in items if o.frame % 4 != 3})
                 k, diagnostics["boundary_refinement"] = refine_boundaries(
-                    [pairs[i] for i in training_frames], k, d, transform, model)
+                    [pairs[i] for i in frames], k, d, transform, model)
             if args.landmarks:
                 from calibration.landmarks import refine
                 k, d, transform, diagnostics["landmark_refinement"] = refine(
                     args.landmarks, camera, pairs[0]["lidar_frame"], (h, w),
-                    k, d, transform, args.fit_extrinsics, model, [pairs[o.frame]["ts"] for o in items if o.frame % 4 != 3])
+                    k, d, transform, args.fit_extrinsics, model, [pairs[i]["ts"] for i in frames])
                 if diagnostics["landmark_refinement"].get("status") == "insufficient_evidence":
                     diagnostics["warnings"].append("Too few landmark measurements in the fitted interval")
                     diagnostics["status"] = "rejected"
@@ -468,14 +480,14 @@ def main(argv=None):
             from calibration.stability import compare
             for limit in (len(pairs)//3, 2*len(pairs)//3):
                 subset = [o for o in obs if o.frame < limit]
-                pk, pd, pt, diagnostics = fit_candidate(subset)
+                pk, pd, pt, diagnostics = fit_candidate(subset, limit)
                 path = folder / f"prefix_{limit}.json"
                 path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
                     K=pk.tolist(), D=pd.tolist(), T_camera_lidar=pt.tolist(), end_timestamp=pairs[limit-1]["ts"],
                     frames=limit, start_timestamp=pairs[0]["ts"], diagnostics=diagnostics), indent=2))
                 prefix_paths.append(path)
                 prefix_counts.append(diagnostics["training_frames"])
-        K, D, T, report = fit_candidate(obs)
+        K, D, T, report = fit_candidate(obs, len(pairs))
         if args.depth_convergence:
             path = folder / "prefix_full.json"
             path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,

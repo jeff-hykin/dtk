@@ -242,3 +242,5 @@ dtk data calibrate m20_1122_patrol_49min_depth_60s.mcap front_camera \
 ```
 
 For the R1 controller recording, append `--reduce-rational --depth-convergence --line-boundaries` to the timed Livox example above. The rational reduction is specific to the near-cancelling root pair in that recording. Neither example constitutes a verified calibration.
+
+The geometric refinement can use a synchronized training image even when the paired scan is too sparse for a depth tile. Each cumulative fit still excludes every fourth frame and every frame beyond its cutoff. Compare `training_frames` (depth), `geometry_training_pairs` (available pairs), `pairs_without_depth_tiles` (zero-based indices) and `line_boundaries.boundary_frames` (usable foreground boundaries). If an initialization cannot produce parameters, check `runs[].error` and the corresponding seed log in the output directory.
