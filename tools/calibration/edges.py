@@ -172,11 +172,18 @@ def main(argv=None):
     p.add_argument('--map-body-frame',help='Align a single static map through TF at each image timestamp')
     p.add_argument('--frames',type=int,default=16);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--lidar')
+    p.add_argument('--articulated-reference')
+    p.add_argument('--livox-deskew', action='store_true')
+    p.add_argument('--scan-arrival-latency', type=float)
+    p.add_argument('--optical-frame')
+    p.add_argument('--info-topic')
     p.add_argument('--clock',choices=('sensor','log'),default='sensor')
     p.add_argument('--max-dt',type=float,default=.04)
     a=p.parse_args(argv)
     a.out.mkdir(parents=True,exist_ok=False)
-    pairs,_,_,_,_=read_recording(a.recording,a.camera,a.lidar,clock=a.clock,tolerance=a.max_dt,frames=a.frames,start=a.start,seconds=a.seconds,motion_compensate=a.motion_compensate,map_body_frame=a.map_body_frame)
+    pairs,_,_,_,_=read_recording(a.recording,a.camera,a.lidar,clock=a.clock,tolerance=a.max_dt,frames=a.frames,start=a.start,seconds=a.seconds,motion_compensate=a.motion_compensate,map_body_frame=a.map_body_frame,
+        articulated_reference=a.articulated_reference, deskew=a.livox_deskew, scan_latency=a.scan_arrival_latency,
+        optical_frame=a.optical_frame, info_topic=a.info_topic)
     calibrations=[json.loads(Path(x).read_text()) for x in a.calibrations]
     results=[]
     for i,pair in enumerate(pairs):
@@ -187,7 +194,9 @@ def main(argv=None):
             overlay=pair['image'].copy()
             for xy in uv.astype(int): cv2.circle(overlay,tuple(xy),2,(0,255,255),-1)
             cv2.imwrite(str(a.out/f'candidate_{j}_frame_{i:03d}.jpg'),overlay)
-    report=dict(status='diagnostic_only',map_body_frame=a.map_body_frame,motion_compensated=a.motion_compensate,window=[a.start,a.start+a.seconds],results=results,
+    report=dict(status='diagnostic_only',map_body_frame=a.map_body_frame,motion_compensated=bool(a.motion_compensate or a.articulated_reference),
+                articulated_reference=a.articulated_reference, livox_deskew=a.livox_deskew,
+                scan_arrival_latency=a.scan_arrival_latency,window=[a.start,a.start+a.seconds],results=results,
                 thresholds=dict(median_pixels=5,minimum_occupied_cells=10,minimum_peripheral_points=30),
                 limitations=['Texture edges and sparse LiDAR boundaries are ambiguous.',
                              'Static scene and synchronized sensors required; motion can invalidate comparison.',

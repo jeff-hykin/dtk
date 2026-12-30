@@ -78,7 +78,10 @@ class SharedLineGeometry(Geometry):
 
 def refine(pairs, K, D, T, model, max_nfev=40, *, common_domain=False):
     shape = pairs[0]['image'].shape[:2]
-    geometry = (SharedLineGeometry if common_domain else Geometry)(K, D, T, shape)
+    if common_domain and model == "equidistant":
+        geometry = SharedLineGeometry(K, D, T, shape)
+    else:
+        geometry = Geometry(K, D, T, shape, common_domain=common_domain)
     seed = dict(K=K, D=D, T_camera_lidar=T, distortion_model=model)
     contours, blocks = [], []
     scale = min(shape)/1080

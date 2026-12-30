@@ -52,12 +52,14 @@ class DepthAnything:
         return depth
 
 
-def initial_calibration(initial, info, shape, edges, pair, resize, fov=None, transform=None):
+def initial_calibration(initial, info, shape, edges, pair, resize, fov=None, transform=None, pinhole=False):
     h, w = shape
     if fov is not None:
-        focal = w / np.deg2rad(fov)
+        if pinhole and not 0 < fov < 180:
+            raise ValueError("Pinhole horizontal FOV must be between 0 and 180 degrees")
+        focal = w / (2*np.tan(np.deg2rad(fov)/2)) if pinhole else w / np.deg2rad(fov)
         seed = dict(width=w, height=h, K=[[focal,0,(w-1)/2],[0,focal,(h-1)/2],[0,0,1]],
-                    D=[0,0,0,0], distortion_model="equidistant")
+                    D=[0]*5 if pinhole else [0]*4, distortion_model="plumb_bob" if pinhole else "equidistant")
     elif initial:
         seed = json.loads(Path(initial).read_text())
     elif info is not None:
@@ -132,11 +134,11 @@ def parser():
     p.add_argument("camera")
     p.add_argument("--lidar", help="PointCloud2 stream; automatic if exactly one")
     p.add_argument("--map-body-frame", help="Explicit static-map mode: transform the single map cloud into this body frame at each image timestamp; localization remains unverified")
-    p.add_argument("--common-domain", action="store_true", help="Use a shared physical fisheye search domain across FOV starts (automatic with --fovs)")
+    p.add_argument("--common-domain", action="store_true", help="Use a shared physical lens search domain across FOV starts (automatic with --fovs)")
     p.add_argument("--rectify-fov", type=float, help="Use a fixed FOV rectification/depth bank for every initialization (diagnostic control)")
-    p.add_argument("--auto", action="store_true", help="Fit multiple fisheye starts on the first half of the window and evaluate LiDAR boundary alignment on the second half")
+    p.add_argument("--auto", action="store_true", help="Fit multiple starts (pinhole with --native-depth, otherwise fisheye) on the first half of the window and evaluate LiDAR boundary alignment on the second half")
     p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
-    p.add_argument("--fov", type=float, help="Initialize a zero-distortion fisheye from horizontal FOV in degrees, ignoring CameraInfo")
+    p.add_argument("--fov", type=float, help="Initialize a zero-distortion lens (pinhole with --native-depth, otherwise fisheye) from horizontal FOV in degrees, ignoring CameraInfo")
     p.add_argument("--transform", help="JSON containing T_camera_lidar, independent of intrinsics")
     p.add_argument("--initial", help="Calibration JSON with K, D, image dimensions and distortion model")
     p.add_argument("--resize-initial", action="store_true", help="Explicitly assert seed->stream is a full-image resize")
@@ -154,6 +156,7 @@ def parser():
     p.add_argument("--articulated-reference", help="Continuous reference TF frame; asserts image frame uses optical axes and aligns each scan at its timestamp to the moving camera at exposure")
     p.add_argument("--track-span", type=int, default=1, help="Number of future sampled frames searched for LiDAR-supported feature matches (1 through 6)")
     p.add_argument("--surface-tracks", action="store_true", help="Constrain pinhole fits with tracked features on local LiDAR planes; requires rigid motion compensation")
+    p.add_argument("--native-sampling-fov", type=float, help=argparse.SUPPRESS)
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--line-boundaries", action="store_true",
                    help="Experimental joint straight-line and LiDAR refinement assuming square pixels")
@@ -220,8 +223,8 @@ def main(argv=None):
             p.error("Invalid comparison window")
         if start < args.start + args.seconds and start + seconds > args.start:
             p.error("Comparison window overlaps requested recording window")
-    if args.articulated_reference and (args.fit_extrinsics or args.transform or args.auto):
-        p.error("Articulated alignment currently supports fixed recorded mounting and single-camera fits without --auto")
+    if args.articulated_reference and (args.fit_extrinsics or args.transform):
+        p.error("Articulated alignment currently supports fixed recorded mounting")
     if bool(args.reference_camera) != bool(args.reference_info):
         p.error("Supply both --reference-camera and --reference-info")
     if args.reference_camera and (args.landmarks or args.tag_survey or args.articulated_reference or args.map_body_frame or args.clock != "sensor" or not (args.motion_compensate or args.auto)):
@@ -237,9 +240,16 @@ def main(argv=None):
     if args.auto:
         if args.inspect or args.initial or args.fov is not None:
             p.error("--auto requires multi-start fitting; use --fovs to specify starts")
-        args.fovs = args.fovs or "140,172"
+        args.fovs = args.fovs or ("80,100" if args.native_depth else "140,172")
         if args.seconds <= 0 or args.start < 0:
             p.error("Choose a positive duration and nonnegative start")
+    if args.native_sampling_fov is not None and not (
+            args.native_depth and args.fov is not None and 30 < args.native_sampling_fov <= args.fov < 150):
+        p.error("Shared native sampling requires a pinhole FOV start covering the sampling field")
+    if args.native_depth and (args.rectify_fov is not None or args.spatial_sampling):
+        p.error("--native-depth uses native pinhole images and cannot use perspective tile options")
+    if args.reduce_rational and (args.fovs or args.fov is not None):
+        p.error("--reduce-rational requires recorded or supplied coefficients. FOV starts use zero distortion")
     if args.rectify_fov is not None and not 30 < args.rectify_fov < 210:
         p.error("--rectify-fov must be between 30 and 210 degrees")
     if args.rectify_fov is not None and args.iterations != 1:
@@ -253,12 +263,15 @@ def main(argv=None):
             seeds = [float(x) for x in args.fovs.split(",")]
         except ValueError:
             p.error("--fovs must contain comma-separated numbers")
-        if len(set(seeds)) < 2 or any(not 90 < x < 210 for x in seeds):
-            p.error("--fovs needs at least two different FOVs between 90 and 210")
+        low, high = (30, 150) if args.native_depth else (90, 210)
+        if len(set(seeds)) < 2 or any(not low < x < high for x in seeds):
+            p.error(f"--fovs needs at least two different FOVs between {low} and {high}")
     if args.fovs and not args.check_coverage:
         args.out.mkdir(parents=True, exist_ok=False)
         original = list(sys.argv[1:] if argv is None else argv)
         child_args = ["--common-domain"]
+        if args.native_depth:
+            child_args.extend(["--native-sampling-fov", str(min(seeds))])
         skip = False
         for item in original:
             if skip:
@@ -273,13 +286,14 @@ def main(argv=None):
                 continue
             child_args.append(item)
         if args.auto:
-            half = args.seconds / 2
-            child_args.extend(["--seconds", str(half), "--frames", str(args.frames), "--depth-convergence"])
+            fit_seconds = args.seconds if args.comparison_window else args.seconds / 2
+            check_start, check_seconds = args.comparison_window or (args.start + fit_seconds, fit_seconds)
+            child_args.extend(["--seconds", str(fit_seconds), "--frames", str(args.frames), "--depth-convergence"])
             if not args.comparison_window:
-                child_args.extend(["--comparison-window", str(args.start + half), str(half)])
-            if args.rectify_fov is None:
+                child_args.extend(["--comparison-window", str(check_start), str(check_seconds)])
+            if args.rectify_fov is None and not args.native_depth:
                 child_args.extend(["--rectify-fov", "156"])
-            if not args.map_body_frame:
+            if not args.map_body_frame and not args.articulated_reference:
                 child_args.append("--motion-compensate")
         runs, candidates = [], []
         for index, seed in enumerate(seeds):
@@ -311,11 +325,21 @@ def main(argv=None):
             if available:
                 edge_dir = args.out / "validation"
                 options = ["--map-body-frame", args.map_body_frame] if args.map_body_frame else ["--motion-compensate"]
+                if args.articulated_reference:
+                    options = ["--articulated-reference", args.articulated_reference]
+                    if args.livox_deskew:
+                        options.append("--livox-deskew")
+                    if args.scan_arrival_latency is not None:
+                        options.extend(["--scan-arrival-latency", str(args.scan_arrival_latency)])
+                if args.optical_frame:
+                    options.extend(["--optical-frame", args.optical_frame])
+                if args.info_topic:
+                    options.extend(["--info-topic", args.info_topic])
                 if args.lidar:
                     options.extend(["--lidar", args.lidar])
                 try:
                     evaluate_edges([args.recording, args.camera, *available, "--out", str(edge_dir),
-                                    "--start", str(args.start + half), "--seconds", str(half),
+                                    "--start", str(check_start), "--seconds", str(check_seconds),
                                     "--frames", str(args.frames), "--clock", args.clock,
                                     "--max-dt", str(args.max_dt), *options])
                     evidence = json.loads((edge_dir / "report.json").read_text())
@@ -332,8 +356,9 @@ def main(argv=None):
         (args.out/"multistart.json").write_text(json.dumps(report, indent=2)+"\n")
         print(json.dumps(report, indent=2))
         return 2
-    if args.fov is not None and not 30 < args.fov < 210:
-        p.error("--fov must be between 30 and 210 degrees")
+    upper_fov = 180 if args.native_depth else 210
+    if args.fov is not None and not 30 < args.fov < upper_fov:
+        p.error(f"--fov must be between 30 and {upper_fov} degrees")
     if args.fov is not None and args.initial:
         p.error("Choose --fov or --initial, not both")
     if args.frames < 6 or args.seconds <= 0 or args.start < 0 or args.max_dt <= 0 or args.iterations < 1 or args.max_nfev < 1 or args.points_per_tile < 80 or args.tile_size < 128:
@@ -350,7 +375,7 @@ def main(argv=None):
         models = []
         for fov in (seeds if args.fovs else [args.fov]):
             k, d, transform, lens = initial_calibration(args.initial, info, (h, w), edges,
-                pairs[0], args.resize_initial, fov, args.transform)
+                pairs[0], args.resize_initial, fov, args.transform, pinhole=args.native_depth)
             if args.reduce_rational:
                 from calibration.lens import reduce_rational
                 if lens != "rational_polynomial":
@@ -370,7 +395,7 @@ def main(argv=None):
             print(f"FOV {m['fov']}: at most {r['max_passing_frames']}/{len(pairs)} frames can pass, "
                   f"{r['required_passing_frames']} required. Baseline spread in {r['baseline_spread_frames']} frames.")
         return 2 if blocked else 0
-    K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
+    K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform, pinhole=args.native_depth)
     reduction = None
     if args.reduce_rational:
         from calibration.lens import reduce_rational
@@ -382,8 +407,8 @@ def main(argv=None):
     if args.radial_search and (args.iterations != 1 or not (
             args.native_depth or (model == "equidistant" and args.rectify_fov is not None))):
         p.error("Radial search needs one iteration and either --native-depth or fixed --rectify-fov")
-    if args.common_domain and model != "equidistant":
-        raise ValueError("Common FOV search domain requires an equidistant camera")
+    if args.common_domain and model != "equidistant" and not (args.native_depth and args.fov is not None):
+        raise ValueError("Common pinhole domain requires --native-depth and a zero-distortion FOV start")
     if args.inspect:
         if args.export_training_pairs:
             from calibration.landmarks import export_training_pairs
@@ -434,7 +459,10 @@ def main(argv=None):
             if model == "equidistant" or args.rectify_fov or args.spatial_sampling:
                 raise ValueError("Native-image depth requires pinhole geometry without tile options")
             from calibration.fit import native_observations
-            obs = native_observations(pairs, K, D, T, infer, args.points_per_tile)
+            sample_K = K.copy()
+            if args.native_sampling_fov is not None:
+                sample_K[0,0] = sample_K[1,1] = w / (2*np.tan(np.deg2rad(args.native_sampling_fov)/2))
+            obs = native_observations(pairs, sample_K, D, T, infer, args.points_per_tile)
         else:
             obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile, spatial_sampling=args.spatial_sampling)
         if baseline_held is None:
@@ -565,7 +593,7 @@ def main(argv=None):
                   distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
-                  native_depth=args.native_depth, fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
+                  native_depth=args.native_depth, native_sampling_fov=args.native_sampling_fov, fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
                   point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
                   map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],
                                       T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,

@@ -199,6 +199,19 @@ dtk data calibrate controller_1792018874.mcap /head_left_color --lidar /lidar_ra
   --start 20 --seconds 10 --frames 24 --comparison-window 32 10 --out left_calibration
 ```
 
+For an experimental fit that starts without recorded intrinsics, use the installed command below. Repeat with `/head_right_color` and a separate output directory.
+
+```sh
+dtk data calibrate controller_1792018874.mcap /head_left_color --lidar /lidar_raw \
+  --articulated-reference odom --livox-deskew --native-depth --auto \
+  --start 20 --seconds 10 --frames 24 --comparison-window 32 10 \
+  --line-boundaries --out left_auto
+```
+
+With `--native-depth`, an explicit FOV specifies a zero-distortion OpenCV pinhole model. Automatic starts default to 80 and 100 degrees. Set `--fovs` to change them within the shared 30–150 degree search range. Each run selects training returns using the narrowest start, then fits focal lengths, center and two radial coefficients. The shared projection used for sampling can exclude outer returns, so check the reported peripheral coverage and independent errors. A two-coefficient pinhole fit may be inadequate for wide lenses. For a recorded rational lens, use the single-camera command above and consider `--reduce-rational` only for a near-cancelling root pair.
+
+An explicit `--comparison-window` with `--auto` uses the full requested training interval and the supplied disjoint interval for both paired and standalone edge checks. Otherwise the requested interval is split in half. Both checks use the same articulated alignment and timing options. Paired counts use only returns visible in both projections. Standalone counts use every visible candidate boundary. Neither count establishes measured accuracy on its own.
+
 Deskew reads the named uint32 offset_time field in nanoseconds. It selects individual returns within --max-dt of exposure across overlapping scans and evaluates the recorded LiDAR pose in 2 ms bins. The head pose is evaluated at exposure time. Each bin represents at most 1 ms of timing approximation. The output records per-exposure transforms and treats the point frame as the camera optical frame after alignment. The identity mounting matrix in this representation is not a static physical head-to-LiDAR mounting.
 
 For a legacy uptime-clock recording, use --scan-arrival-latency only when its arrival-to-scan-end delay is known or explicitly estimated. The earlier stereo workflow used 0.05 s. Override header aliases with --optical-frame camera_head_left_link and select --info-topic /head_left_info if CameraInfo has no frame ID. Check the corresponding right-eye names separately. Bias in the latency estimate and moving scene objects can still bias the result.

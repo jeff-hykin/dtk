@@ -781,3 +781,95 @@ def test_rigid_scan_boundaries_follow_cloud_translation():
     expected = range_edges(cloud) @ rotation.T + origin
     assert len(expected) and len(range_edges(aligned)) != len(expected)
     np.testing.assert_allclose(boundary_points(dict(points=aligned, scan_origin=origin)), expected)
+
+
+def test_native_pinhole_fovs_use_common_absolute_lens_domain():
+    geoms = []
+    for angle in (80., 100.):
+        k, d, t, model = initial_calibration(None, None, (480, 640), {},
+            dict(scan_to_camera=np.eye(4)), False, angle, pinhole=True)
+        assert model == 'plumb_bob' and len(d) == 5
+        assert 2*np.rad2deg(np.arctan(320/k[0, 0])) == pytest.approx(angle)
+        d[:2] = [-.2, .04]
+        g = Geometry(k, d, t, (480, 640), common_domain=True)
+        for actual, expected in zip(g.unpack(g.start), (k, d, t)):
+            np.testing.assert_allclose(actual, expected)
+        geoms.append(g)
+    for x in (geoms[0].start, geoms[1].start, np.zeros(6)):
+        for a, b in zip(geoms[0].unpack(x), geoms[1].unpack(x)):
+            np.testing.assert_allclose(a, b)
+    with pytest.raises(ValueError, match='Pinhole'):
+        initial_calibration(None, None, (480, 640), {}, {}, False, 180, pinhole=True)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_auto_child_sampling_and_alignment_windows(tmp_path, monkeypatch, native):
+    from pathlib import Path
+    import data_calibrate as cli
+    from calibration import edges
+    children, evaluations = [], []
+
+    def run(command, **kwargs):
+        args = cli.parser().parse_args(command[2:])
+        children.append(args)
+        args.out.mkdir()
+        result = dict(width=640, height=480, camera="camera", status="rejected",
+                      K=K.tolist(), D=D.tolist(), distortion_model="equidistant")
+        (args.out/"calibration.json").write_text(json.dumps(result))
+        return NS(returncode=2)
+
+    def evaluate(command):
+        evaluations.append(command)
+        folder = Path(command[command.index("--out")+1])
+        folder.mkdir()
+        (folder/"report.json").write_text(json.dumps(dict(results=[])))
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(edges, "main", evaluate)
+    opts = ["--native-depth", "--articulated-reference", "odom", "--livox-deskew",
+            "--scan-arrival-latency", ".03", "--comparison-window", "32", "10"] if native else []
+    assert cli.main(["test.mcap", "camera", "--auto", "--start", "2", "--seconds", "28",
+                     "--out", str(tmp_path/"fit"), *opts]) == 2
+    assert [c.fov for c in children] == ([80, 100] if native else [140, 172])
+    for c in children:
+        assert c.depth_convergence and c.common_domain
+        assert c.motion_compensate == (not native)
+        assert c.native_sampling_fov == (80 if native else None)
+        assert c.rectify_fov == (None if native else 156)
+        assert c.seconds == (28 if native else 14)
+        assert c.comparison_window == ([32, 10] if native else [16, 14])
+    check, = evaluations
+    assert float(check[check.index('--start')+1]) == children[0].comparison_window[0]
+    assert float(check[check.index('--seconds')+1]) == children[0].comparison_window[1]
+    assert ('--motion-compensate' in check) == (not native)
+    if native:
+        assert check[check.index('--articulated-reference')+1] == "odom"
+        assert "--livox-deskew" in check
+        assert float(check[check.index('--scan-arrival-latency')+1]) == .03
+
+
+def test_native_shared_fov_recovery():
+    from calibration.fit import NativeObservation, sample
+    rng = np.random.default_rng(71)
+    true_k = np.array([[320., 0., 326.], [0., 316., 233.], [0., 0., 1.]])
+    true_d = np.array([-.12, .025, 0., 0., 0.])
+    y, x = np.mgrid[:480, :640]
+    obs = []
+    for i in range(8):
+        depth = .35 + .08*np.sin(x/60+i)*np.cos(y/72-i) + .06*np.cos((x+y)/43+i)
+        xyz = np.column_stack([rng.uniform(-.75,.75,250),rng.uniform(-.56,.56,250),np.ones(250)])
+        uv = project(xyz, true_k, true_d, "plumb_bob")
+        xyz /= sample(depth,uv)[:,None]
+        obs.append(NativeObservation(xyz, depth, i))
+    check = rng.uniform([-.95, -.75, 1.], [.95, .75, 1.], (500, 3))
+    estimates = []
+    for angle in [80., 100.]:
+        k, d, t, model = initial_calibration(None,None,(480,640),{},dict(scan_to_camera=np.eye(4)),
+                                             False,angle,pinhole=True)
+        geometry = Geometry(k,d,t,(480,640),common_domain=True)
+        k,d,_,report = fit(obs,geometry,100)
+        assert not report["warnings"]
+        estimates.append(project(check, k, d, model))
+        error = np.linalg.norm(estimates[-1] - project(check, true_k, true_d, model), axis=1)
+        assert np.percentile(error, 95) <= 5
+    np.testing.assert_allclose(*estimates, atol=.01, rtol=0)

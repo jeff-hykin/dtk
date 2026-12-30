@@ -220,6 +220,13 @@ class Geometry:
             self.reference_K[:2,2]=[(self.w-1)/2,(self.h-1)/2]
             self.lower[:6]=[np.log(156/210),np.log(156/210),-.1,-.1,-.3,-.06]
             self.upper[:6]=[np.log(156/90),np.log(156/90),.1,.1,.3,.06]
+            if len(D) == 5:
+                # Pinhole starts share a centered 90 degree reference and absolute k1/k2.
+                self.reference_K[0,0] = self.reference_K[1,1] = self.w/2
+                self.lower[:6] = [np.log(1/np.tan(np.deg2rad(75)))]*2 + [-.1, -.1, -.65, -.25]
+                self.upper[:6] = -self.lower[:6]
+                self.D[:2] = 0
+                self.start[4:6] = D[:2]
             self.bounds=np.maximum(abs(self.lower),abs(self.upper))
             self.start[:4]=[np.log(K[0,0]/self.reference_K[0,0]),np.log(K[1,1]/self.reference_K[1,1]),
                             (K[0,2]-self.reference_K[0,2])/self.w,(K[1,2]-self.reference_K[1,2])/self.h]
