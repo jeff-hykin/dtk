@@ -108,20 +108,9 @@ def scene_data(scene, candidate, options, windows, training_digest, folder):
     windows.add((first, last))
     source = Path(scene['measurements'])
     if scene.get('survey'):
-        from calibration.landmarks import extract_survey
-        # Detect corners in decoded reserved exposures, never in a substitute image.
-        survey = json.loads(source.read_text())
-        images = {p['ts']: p['image'] for p in pairs}
-        for i, capture in enumerate(survey['captures']):
-            ts = capture['timestamp']
-            if ts not in images:
-                raise ValueError("Survey timestamp is absent from the final recording sample")
-            capture['image'] = f'exposure_{i}.png'
-            if not cv2.imwrite(str(folder/capture['image']), images[ts]):
-                raise ValueError("Failed to export reserved exposure")
-        save(folder/'survey.json', survey)
+        from calibration.landmarks import extract_recorded_survey
         output = folder/'matches.json'
-        extract_survey(folder/'survey.json', output)
+        extract_recorded_survey(source, output, pairs, camera, training=False)
     else:
         output = source
     measurements = json.loads(output.read_text())

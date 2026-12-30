@@ -312,7 +312,8 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 xyz = xyz[(distance > .5) & (distance < 40)]
                 if len(xyz) < 80:
                     raise ValueError("Too few map points near the camera pose; check localization/frame semantics")
-                paired.append(dict(ts=ts, image=bgr, camera_frame=frame, lidar_frame=map_body_frame,
+                paired.append(dict(ts=ts, recording_seconds=(logged-summary.statistics.message_start_time)*1e-9,
+                                   image=bgr, camera_frame=frame, lidar_frame=map_body_frame,
                                    points=xyz, dt=0., motion_estimates=[], motion_compensated=False,
                                    map_aligned=True, map_source_frame=clouds[0][2],
                                    T_body_map=matrix.tolist()))
@@ -333,14 +334,16 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 if nearby:
                     if len({c[2] for c in nearby}) != 1:
                         raise ValueError("LiDAR frame changes inside an exposure window")
-                    paired.append(dict(ts=ts, image=bgr, camera_frame=frame, lidar_frame=nearby[0][2],
+                    paired.append(dict(ts=ts, recording_seconds=(logged-summary.statistics.message_start_time)*1e-9,
+                                       image=bgr, camera_frame=frame, lidar_frame=nearby[0][2],
                                        scans=nearby, dt=0.))
                 continue
             i = bisect_left(times, ts)
             options = [j for j in (i-1, i) if 0 <= j < len(clouds)]
             j = min(options, key=lambda x: abs(times[x] - ts))
             if abs(times[j] - ts) <= tolerance:
-                paired.append(dict(ts=ts, image=bgr, camera_frame=frame, lidar_frame=clouds[j][2],
+                paired.append(dict(ts=ts, recording_seconds=(logged-summary.statistics.message_start_time)*1e-9,
+                                   image=bgr, camera_frame=frame, lidar_frame=clouds[j][2],
                                    cloud_log=clouds[j][1], dt=times[j]-ts))
         if len(paired) < 6:
             raise ValueError(f"Only {len(paired)} synchronized pairs (need >=6). Check sensor clocks, window and --max-dt.")

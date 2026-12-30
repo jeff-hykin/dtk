@@ -157,6 +157,8 @@ uint32 count
         writer.finish()
     pairs, _, _, camera, lidar = read_recording(path, "camera", frames=20, seconds=20)
     assert len(pairs) == 9 and camera == "/camera" and lidar == "/cloud"
+    later, *_ = read_recording(path, "camera", start=2, frames=20, seconds=6)
+    assert later[0]['recording_seconds'] == 2 and later[0]['ts'] == 102
     from calibration.motion_fit import read_motion_frames
     image_pairs,_=read_motion_frames(path,"camera",frames=20,seconds=20)
     assert len(image_pairs)==9 and image_pairs[0]['ts']==100

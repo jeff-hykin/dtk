@@ -48,6 +48,90 @@ def refine(path, camera, point_frame, shape, K, D, T, fit_mount, model="equidist
             training_median_px=float(np.median(np.linalg.norm(result.fun.reshape(-1,2), axis=1)))))
 
 
+def board_corners(layout, measured):
+    """Recover a rigid board pose from independently surveyed, labeled anchors."""
+    anchors = layout["anchors_m"]
+    if set(anchors) != set(measured) or len(anchors) < 4:
+        raise ValueError("Measure every labeled anchor (at least four) in the point frame")
+    local = np.asarray([anchors[k] for k in anchors], float)
+    target = np.asarray([measured[k] for k in anchors], float)
+    if (local.shape != (len(anchors), 3) or target.shape != local.shape
+            or not np.isfinite(local).all() or not np.isfinite(target).all()):
+        raise ValueError("Anchor coordinates must be finite XYZ triples in metres")
+    centered = local - local.mean(0)
+    u, singular, vt = np.linalg.svd(centered.T @ (target - target.mean(0)))
+    if singular[1] <= max(1e-10, .001*singular[0]) or len(np.unique(local, axis=0)) != len(local):
+        raise ValueError("Board anchors must span two independent directions")
+    rotation = u @ np.diag([1., 1., np.linalg.det(u @ vt)]) @ vt
+    offset = target.mean(0) - local.mean(0) @ rotation
+    residual = np.linalg.norm(local @ rotation + offset - target, axis=1)
+    if residual.max() > .003:
+        raise ValueError("Board anchors disagree with the rigid layout by more than 3 mm")
+    corners = {}
+    for marker, positions in layout['corners_m'].items():
+        xyz = np.asarray(positions, float)
+        if xyz.shape != (4, 3) or not np.isfinite(xyz).all():
+            raise ValueError("Specify four finite board-local XYZ corners for each tag")
+        corners[marker] = (xyz @ rotation + offset).tolist()
+    return corners, float(residual.max())
+
+
+def bind_survey(survey, pairs, *, training):
+    """Select once per stationary interval without consulting a camera model."""
+    if not survey.get("placements") or 'captures' in survey:
+        raise ValueError("Specify nonempty placements separately from explicit captures")
+    available = [pair for i, pair in enumerate(pairs) if not training or i % 4 != 3]
+    captures = []
+    previous_end = 0.
+    for placement in survey['placements']:
+        if not all(isinstance(placement.get(k), (int, float)) for k in ('start', 'seconds')):
+            raise ValueError("Fill each placement start and duration with measured recording seconds")
+        start, seconds = placement['start'], placement['seconds']
+        if (not np.isfinite([start, seconds]).all() or start < previous_end or seconds <= 0):
+            raise ValueError("Use ordered, nonoverlapping stationary intervals in recording seconds")
+        previous_end = start + seconds
+        pair = next((p for p in available if start <= p["recording_seconds"] < previous_end), None)
+        if pair is None:
+            raise ValueError(f"No eligible sampled exposure in placement starting at {start:g}s")
+        row = dict(timestamp=pair['ts'], recording_seconds=pair['recording_seconds'])
+        if 'layout' in survey:
+            if 'corners_m' in placement:
+                raise ValueError("Supply either a board layout with anchors or direct corner measurements")
+            row['corners_m'], row['max_anchor_error_m'] = board_corners(survey['layout'], placement['anchors_m'])
+        else:
+            row['corners_m'] = placement['corners_m']
+        captures.append(row)
+    if len({row['timestamp'] for row in captures}) != len(captures):
+        raise ValueError("Repeated sensor timestamp across surveyed placements")
+    return dict(survey, captures=captures)
+
+
+def extract_recorded_survey(path, output, pairs, camera, *, training):
+    """Bind target measurements to the decoded images for training or reserved evaluation."""
+    import cv2
+    survey = json.loads(path.read_text())
+    h, w = pairs[0]['image'].shape[:2]
+    if (survey['camera'], survey['point_frame'], survey['width'], survey['height']) != (
+            camera, pairs[0]['lidar_frame'], w, h):
+        raise ValueError("Survey must match recording camera, point frame and resolution")
+    if 'placements' in survey:
+        survey = bind_survey(survey, pairs, training=training)
+    images = {p['ts']: p['image'] for i, p in enumerate(pairs) if not training or i % 4 != 3}
+    folder = output.parent / "survey_exposures"
+    folder.mkdir()
+    for i, capture in enumerate(survey['captures']):
+        ts = capture['timestamp']
+        if ts not in images:
+            raise ValueError("Survey timestamp is absent from eligible sampled exposures")
+        capture['image'] = f'exposure_{i}.png'
+        if not cv2.imwrite(str(folder/capture['image']), images[ts]):
+            raise ValueError("Failed to export survey exposure")
+    bound = folder/'survey.json'
+    with bound.open('x') as stream:
+        json.dump(survey, stream, indent=2)
+    extract_survey(bound, output)
+
+
 def extract_survey(path, output):
     """Join surveyed marker corners to decoded native-resolution capture images."""
     import cv2

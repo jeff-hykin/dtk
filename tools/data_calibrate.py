@@ -423,6 +423,16 @@ def main(argv=None):
         p.error("Radial search needs one iteration and either --native-depth or fixed --rectify-fov")
     if args.common_domain and model != "equidistant" and not (args.native_depth and args.fov is not None):
         raise ValueError("Common pinhole domain requires --native-depth and a zero-distortion FOV start")
+    if not args.inspect or args.tag_survey:
+        args.out.mkdir(parents=True, exist_ok=False)
+    if args.tag_survey:
+        from calibration.landmarks import extract_recorded_survey, extract_survey
+        args.landmarks = args.out / "detected_landmarks.json"
+        if "placements" in json.loads(args.tag_survey.read_text()):
+            extract_recorded_survey(args.tag_survey, args.landmarks, pairs, camera, training=True)
+        else:
+            extract_survey(args.tag_survey, args.landmarks)
+        print(f"Measured tag matches: {args.landmarks}", flush=True)
     if args.inspect:
         if args.export_training_pairs:
             from calibration.landmarks import export_training_pairs
@@ -430,17 +440,12 @@ def main(argv=None):
         print(json.dumps(dict(width=w, height=h, K=K.ravel().tolist(), D=D.tolist(),
                               T_camera_lidar=T.tolist(), distortion_model=model), indent=2))
         return 0
-    args.out.mkdir(parents=True, exist_ok=False)
     if args.reference_camera:
         from calibration.reference_eye import main as extract
         args.landmarks = args.out / "reference_landmarks.json"
         extract([args.recording, camera, "--lidar", lidar, "--reference-camera", args.reference_camera,
                  "--reference-info", args.reference_info, "--start", str(args.start),
                  "--seconds", str(args.seconds), "--frames", str(args.frames), "--out", str(args.landmarks)])
-    if args.tag_survey:
-        from calibration.landmarks import extract_survey
-        args.landmarks = args.out / "detected_landmarks.json"
-        extract_survey(args.tag_survey, args.landmarks)
     if args.depth_convergence and args.landmarks and "timestamps" not in json.loads(args.landmarks.read_text()):
         raise ValueError("Cumulative landmark fits require individual target exposure timestamps")
     baseline = (K.copy(), D.copy(), T.copy())

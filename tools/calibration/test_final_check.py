@@ -86,7 +86,7 @@ def test_scene_reuse_or_mismatch_is_rejected(tmp_path, monkeypatch, failure):
         plan = json.loads(args.final_plan.read_text())
         plan['scenes'][0]['survey'] = True
         args.final_plan.write_text(json.dumps(plan))
-        (tmp_path/'points.json').write_text(json.dumps(dict(captures=[dict(timestamp=88)])))
+        (tmp_path/'points.json').write_text(json.dumps(dict(camera="cam", width=640, height=480, point_frame="laser", captures=[dict(timestamp=88)])))
     monkeypatch.setattr(fc, 'read_recording', lambda *a, **kw: (pairs, {}, None, 'cam', 'scan'))
     with pytest.raises(ValueError, match='duplicates|overlaps|exposure|resolution|timestamp'):
         fc.finalize(args, report, None)
