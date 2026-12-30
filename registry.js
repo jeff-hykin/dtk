@@ -148,6 +148,13 @@ export const tools = [
         permissions: [...denoRecordingPermissions, "--allow-run"],
     },
     {
+        name: "flashing",
+        kind: "deno",
+        description: "Find frames of a video that flash (a patch that changes for a few frames and changes back)",
+        entry: "tools/flashing.js",
+        permissions: ["--allow-read", "--allow-write", "--allow-run", "--allow-env", "--allow-net"],
+    },
+    {
         name: "markup_image",
         kind: "deno",
         description: "Draw boxes, labels, points, circles, arrows or an SVG over an image (SVG units = image pixels); concat or grid images; batch many in one process",
