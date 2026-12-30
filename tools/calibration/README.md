@@ -132,9 +132,9 @@ not itself validate either. A map built using inaccurate poses can bias intrinsi
 
 `PYTHONPATH=tools python -m calibration.motion_fit recording.mcap front_camera
 --start 5 --seconds 40 --frames 48 --out motion_check` tracks mutual SIFT matches
-and fits spherical epipolar constraints using recorded camera motion. Currently
-this diagnostic uses the static-map reader and M20's `map <- base_link` odometry
-path. Global map-localization corrections are excluded from relative motion.
+and fits spherical epipolar constraints using recorded camera motion. This diagnostic decodes images independently of point clouds and uses
+M20's `map <- base_link` odometry path. It needs camera and TF streams; global
+map-localization coverage is not required. Global map-localization corrections are excluded from relative motion.
 Training and held-out pairs share no images. All FOV initializations search the
 same physical parameter domain; a seed-dependent domain can give misleading
 repeatability results. Pixel-space Sampson normalization prevents the objective

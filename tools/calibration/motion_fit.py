@@ -13,7 +13,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from calibration.fit import Geometry, rays, inverse_domain_excess
-from calibration.recording import read_recording, resolve_tf, resolve_tf_at, Decoder, kind, stamp, tf_matrix, interpolate_pose
+from calibration.recording import resolve_tf, resolve_tf_at, Decoder, kind, stamp, tf_matrix, interpolate_pose, image
 from mcap.reader import make_reader
 
 
@@ -39,6 +39,56 @@ def epipolar_errors(first, second, relative, K, D):
         db=(rays(second+delta,K,D,'equidistant')-b)/step
         gradient_squared+=np.sum(da*normal_a,axis=1)**2+np.sum(db*normal_b,axis=1)**2
     return np.sqrt(2)*signed/np.maximum(np.sqrt(gradient_squared),1e-12)
+
+
+def read_motion_frames(path,camera,*,start=0,seconds=60,frames=48):
+    """Decode images without requiring map localization or a point-cloud stream."""
+    decoder=Decoder();pairs=[];edges={};video=None;started=False;metadata={}
+    with open(path,'rb') as file:
+        reader=make_reader(file);summary=reader.get_summary()
+        if summary is None or summary.statistics is None:raise ValueError('MCAP needs a summary/index')
+        matches=[c.topic for c in summary.channels.values() if c.topic.lstrip('/')==camera.lstrip('/')]
+        matches=list(set(matches))
+        if len(matches)!=1:raise ValueError('Camera stream is missing or ambiguous')
+        camera=matches[0]
+        topics=[camera]+[c.topic for c in summary.channels.values() if kind(summary.schemas.get(c.schema_id),c)=='TFMessage']
+        begin=summary.statistics.message_start_time+int(start*1e9)
+        end=min(begin+int(seconds*1e9),summary.statistics.message_end_time+1)
+        if frames<1 or end<=begin:raise ValueError('Invalid frame count or time window')
+        step=(end-begin)/frames;next_frame=begin
+        for schema,channel,message in reader.iter_messages(topics=topics,end_time=end):
+            obj=decoder.decode(schema,channel,message);k=kind(schema,channel)
+            if k=='TFMessage':
+                for t in obj.transforms:
+                    key=(t.header.frame_id,t.child_frame_id);matrix=tf_matrix(t)
+                    values=edges.setdefault(key,[])
+                    if not values or (len(values)==1 and not np.allclose(values[0],matrix,atol=1e-6)):values.append(matrix)
+                continue
+            if k=='CompressedVideo':
+                import av
+                from fractions import Fraction
+                if video is None:video=av.CodecContext.create({'h265':'hevc'}.get(obj.format,obj.format),'r')
+                packet=av.Packet(bytes(obj.data));packet.pts=packet.dts=message.log_time;packet.time_base=Fraction(1,10**9)
+                metadata[message.log_time]=(stamp(obj,message.log_time,'sensor'),obj.frame_id)
+                try:decoded=video.decode(packet)
+                except av.error.InvalidDataError:
+                    if started:raise
+                    metadata.pop(message.log_time,None);continue
+                for frame in decoded:
+                    started=True;logged=frame.pts
+                    if logged not in metadata:raise ValueError('Video decoder did not preserve timestamps')
+                    ts,frame_id=metadata.pop(logged)
+                    if logged>=next_frame:
+                        pairs.append(dict(ts=ts,image=frame.to_ndarray(format='bgr24'),camera_frame=frame_id))
+                        next_frame=logged+step
+            elif k in ('Image','CompressedImage'):
+                if message.log_time>=next_frame:
+                    pairs.append(dict(ts=stamp(obj,message.log_time,'sensor'),image=image(obj),camera_frame=obj.header.frame_id))
+                    next_frame=message.log_time+step
+            else:raise ValueError('Expected an image or compressed video camera stream')
+    if len(pairs)<6:raise ValueError('Need at least six decoded frames')
+    if len({(p['image'].shape,p['camera_frame']) for p in pairs})!=1:raise ValueError('Camera resolution or frame changes')
+    return pairs,edges
 
 
 def attach_motion_reference(pairs,path,edges=None,reference='map'):
@@ -181,7 +231,8 @@ def main():
     if len(set(fovs))<2 or any(not 90<f<210 for f in fovs):p.error('Use at least two distinct FOVs between 90 and 210')
     if a.start<0 or a.seconds<=0 or a.frames<12:p.error('Need start>=0, seconds>0, frames>=12')
     a.out.mkdir(parents=True,exist_ok=False)
-    pairs,edges,_,camera,_=read_recording(a.recording,a.camera,frames=a.frames,start=a.start,seconds=a.seconds,map_body_frame='base_link')
+    pairs,edges=read_motion_frames(a.recording,a.camera,frames=a.frames,start=a.start,seconds=a.seconds)
+    camera=a.camera
     mounting=resolve_tf(edges,'base_link',pairs[0]['camera_frame'])
     history=attach_motion_reference(pairs,a.recording,edges)
     if a.fit_clock_offset and not history:raise ValueError("Clock fitting requires a direct map <- base_link odometry edge")
