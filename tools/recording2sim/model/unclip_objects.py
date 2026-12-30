@@ -15,7 +15,7 @@ times the fit) to sublayer over the stage, a JSON report, and a top-down picture
 and after (green) among the wall boxes (grey). The stage itself is not changed.
 
 usage: unclip_objects.py SCENE.usda [--class car] [--out fit.usda] [--report fit.json] [--pictures DIR]
-       [--max-shift 8] [--step 0.05] [--max-tilt 10] [--fit all|moved] [--tolerance 0.02] [--settle 0.03]
+       [--max-shift 4] [--step 0.05] [--max-tilt 10] [--fit all|moved] [--tolerance 0.02] [--settle 0.03]
 exit 1 when an object could not be freed within --max-shift.
 """
 
@@ -117,7 +117,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("fit.usda"))
     ap.add_argument("--report", type=Path, default=None)
     ap.add_argument("--pictures", type=Path, default=None)
-    ap.add_argument("--max-shift", type=float, default=8.0, help="m an object may slide along a wall")
+    ap.add_argument("--max-shift", type=float, default=4.0, help="m an object may slide along a wall")
     ap.add_argument("--step", type=float, default=0.05, help="m between the positions tried")
     ap.add_argument("--max-tilt", type=float, default=10.0, help="degrees an object may tilt to the ground")
     ap.add_argument("--fit", choices=("all", "moved"), default="all", help="set every object of the class on the ground, or only those moved")
