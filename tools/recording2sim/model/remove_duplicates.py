@@ -8,7 +8,10 @@ stacked faces the one in the higher paint stays, by one order of the model's pai
 paints whose stacked faces mostly face out of the model (a shell's outer side) first, then named paints over a
 generic `material_N`, then the paint covering more of the model; the other is deleted (--fix), and a mesh left with
 no faces with it. A lower face only partly on a higher one (deleting it would leave a hole) is sunk --sink m (2 mm)
-into the model instead, under the paint it overlaps. Each file is copied to ~/.cache/recording2sim/backups/<asset>/<time>/ before it changes (copy it back to undo). Then `scene_ws.py WS model-sync
+into the model instead, under the paint it overlaps. Inner shells (a body modeled twice): a paint lying under
+another paint within --near (2 cm, nearly parallel) at least 3 times as often as the other way round is the inner
+one (glass, lights, chrome and mirrors never: a lens under its bezel is a part, not a copy); its faces with the outer
+paint over every spot go too. Each file is copied to ~/.cache/recording2sim/backups/<asset>/<time>/ before it changes (copy it back to undo). Then `scene_ws.py WS model-sync
 ASSET` puts it into a scene.
 
 things: two objects under <root>/things are duplicates when their collision hulls' boxes agree (centers within
@@ -39,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from unclip_objects import box_of_points, class_of  # noqa: E402
 
 ASSETS = Path(os.environ.get("RECORDING2SIM_ASSETS", Path.home() / ".cache" / "recording2sim" / "assets"))
+SEE_THROUGH = re.compile(r"glass|window|lens|light|lamp|chrome|mirror|clear|transparent", re.I)
 SPOTS = ((1 / 3, 1 / 3, 1 / 3), (2 / 3, 1 / 6, 1 / 6), (1 / 6, 2 / 3, 1 / 6), (1 / 6, 1 / 6, 2 / 3))
 
 
@@ -104,6 +108,51 @@ mesh, the faces wholly on a higher one (to delete) and those partly on one (to s
         if order(a) < order(b):
             (gone if covered[f] else sunk).setdefault(a, []).append(int(local[f]))
     return {k: np.unique(v) for k, v in gone.items()}, {k: np.unique(v) for k, v in sunk.items()}
+
+
+def shell_faces(meshes: list[tuple[str, np.ndarray, np.ndarray]], mats: list[str], near: float, center: np.ndarray) -> dict[int, np.ndarray]:
+    """Per mesh, the faces of an inner shell (a paint mostly under another within near) that the outer paint covers."""
+    import trimesh
+
+    offsets = np.cumsum([0] + [len(p) for _, p, _ in meshes])
+    V = np.vstack([p for _, p, _ in meshes])
+    F = np.vstack([t + o for (_, _, t), o in zip(meshes, offsets[:-1])])
+    owner = np.concatenate([np.full(len(t), k) for k, (_, _, t) in enumerate(meshes)])
+    local = np.concatenate([np.arange(len(t)) for _, _, t in meshes])
+    tm = trimesh.Trimesh(V, F, process=False)
+    N, A = tm.face_normals.copy(), tm.area_faces
+    tri = V[F]
+    N *= np.where(np.einsum("nk,nk->n", N, tri.mean(axis=1) - center) < 0, -1.0, 1.0)[:, None]
+    paint = np.array([mats[k] for k in owner])
+    covered = A > 1e-10
+    above = np.full(len(F), -1)
+    votes: Counter[tuple[str, str]] = Counter()
+    for s, w in enumerate(SPOTS):
+        spot = np.einsum("j,njk->nk", np.asarray(w), tri)
+        rays = np.flatnonzero(covered)
+        loc, ray, hit = tm.ray.intersects_location(spot[rays] + N[rays] * near, -N[rays], multiple_hits=True)
+        f = rays[ray]
+        lift = np.einsum("nk,nk->n", loc - spot[f], N[f])
+        good = (np.abs(lift) <= near) & (owner[hit] != owner[f]) & (paint[hit] != paint[f]) & (np.abs(np.einsum("nk,nk->n", N[f], N[hit])) > 0.9)
+        if s == 0:
+            for a, b, l in zip(paint[f[good]], paint[hit[good]], lift[good]):
+                votes[(a, b)] += 1 if l > 0 else -1
+        best = {}
+        for ff, hh, l in zip(f[good], hit[good], lift[good]):
+            if l > 0 and (ff not in best or l < best[ff][1]):
+                best[ff] = (hh, l)
+        ok = np.zeros(len(F), bool)
+        for ff, (hh, _) in best.items():
+            ok[ff] = True
+            if s == 0:
+                above[ff] = hh
+        covered &= ok
+    inner = {(a, b) for (a, b), v in votes.items() if v >= 50 and v >= 3 * max(votes.get((b, a), 0), 0) and not (SEE_THROUGH.search(a) or SEE_THROUGH.search(b))}
+    gone = {}
+    for f in np.flatnonzero(covered & (above >= 0)):
+        if (paint[f], paint[above[f]]) in inner:
+            gone.setdefault(int(owner[f]), []).append(int(local[f]))
+    return {k: np.unique(v) for k, v in gone.items()}
 
 
 def face_frames(meshes) -> tuple[np.ndarray, np.ndarray]:
@@ -230,6 +279,11 @@ def cmd_meshes(args) -> int:
                 return lambda k: (key[mats[k]], -k)
 
             gone, sunk = stacked_faces(meshes, mats, args.tol, rank)
+            if args.near > 0:
+                for k, v in shell_faces(meshes, mats, args.near, center).items():
+                    gone[k] = np.union1d(gone.get(k, np.zeros(0, int)), v)
+                    if k in sunk:
+                        sunk[k] = np.setdiff1d(sunk[k], v)
             faces = sum(len(v) for v in gone.values())
             sinking = sum(len(v) for v in sunk.values())
             emptied = [k for k, v in gone.items() if len(v) == len(meshes[k][2])]
@@ -307,6 +361,7 @@ def main() -> None:
     m.add_argument("--scene", type=Path, default=None, help="also every asset the scene's objects use")
     m.add_argument("--class", dest="cls", default=None, help="with --scene: only objects of this class")
     m.add_argument("--tol", type=float, default=0.003, help="m two faces may be apart and still be one surface")
+    m.add_argument("--near", type=float, default=0.02, help="m an inner shell may lie under the outer paint and go (0: exact stacks only)")
     m.add_argument("--sink", type=float, default=0.002, help="m a partly stacked face of the lower paint moves into the model (deleting it would leave a hole)")
     m.add_argument("--fix", action="store_true", help="delete the stacked faces, in the asset cache")
     m.add_argument("--json", type=Path, default=None)
