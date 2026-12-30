@@ -656,3 +656,30 @@ def test_geometry_prefix_uses_sparse_pairs_but_excludes_holdout_and_future():
     # In the first M20 rear prefix, frames 2 and 5 lack dense depth tiles.
     assert geometry_training_indices(10) == [0, 1, 2, 4, 5, 6, 8, 9]
     assert geometry_training_indices(8) == [0, 1, 2, 4, 5, 6]
+
+
+def test_paired_coverage_bound_counts_unscored_frames_and_strict_majority():
+    from calibration.edges import coverage_bound
+    bound = coverage_bound([30]*14 + [29]*18)
+    assert bound["status"] == "insufficient_baseline_returns"
+    assert bound["max_passing_frames"] == 14
+    assert bound["required_passing_frames"] == 17
+    assert coverage_bound([30]*16 + [29]*16)["status"] == "insufficient_baseline_returns"
+    assert coverage_bound([30]*17 + [29]*15)["status"] == "not_ruled_out"
+    assert coverage_bound([30]*5 + [0])["status"] == "insufficient_baseline_returns"
+    assert coverage_bound([30]*5 + [20])["status"] == "not_ruled_out"
+
+
+def test_coverage_distinguishes_baseline_spread_from_an_impossible_point_count(monkeypatch):
+    from calibration import edges
+    monkeypatch.setattr(edges, "boundary_points", lambda pair: pair["points"])
+    models = [dict(K=K, D=np.zeros(5), T_camera_lidar=np.eye(4), distortion_model="plumb_bob")]
+    pairs = [dict(ts=i, image=np.zeros((480, 640, 3), np.uint8),
+                  points=np.tile([0., 0., 2.], (31, 1))) for i in range(6)]
+    report = edges.inspect_coverage(pairs, models)[0]
+    assert report["baseline_spread_frames"] == 0
+    assert report["status"] == "not_ruled_out"
+    pairs[0]["points"] = np.empty((0, 3))
+    report = edges.inspect_coverage(pairs, models)[0]
+    assert report["observations"][0]["visible"] == 0
+    assert report["status"] == "insufficient_baseline_returns"

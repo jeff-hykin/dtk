@@ -32,7 +32,15 @@ def range_edges(points):
     return points[ids[boundary.sum(1) >= 2]]
 
 
+def boundary_points(pair):
+    if "scan_to_camera" in pair:
+        return transformed(range_edges(pair["scan_points"]), np.asarray(pair["scan_to_camera"]))
+    return range_edges(pair["points"])
+
+
 def project_visible(points, shape, calibration):
+    if len(points) == 0:
+        return np.empty((0, 2)), np.zeros(0, dtype=bool)
     K = np.array(calibration['K']).reshape(3,3)
     D = np.array(calibration['D'])
     T = np.array(calibration['T_camera_lidar'])
@@ -50,11 +58,50 @@ def project_visible(points, shape, calibration):
     return uv, keep
 
 
+MIN_PERIPHERAL = 30
+MIN_CELLS = 10
+MIN_SCORED = 6
+MIN_RETURNS = 20
+
+
+def coverage_bound(counts):
+    """Shared visible returns are always a subset of the baseline-visible returns."""
+    required = len(counts)//2 + 1
+    upper = sum(int(n >= MIN_PERIPHERAL) for n in counts)
+    scorable = sum(int(n >= MIN_RETURNS) for n in counts)
+    possible = upper >= required and scorable >= MIN_SCORED
+    return dict(status="not_ruled_out" if possible else "insufficient_baseline_returns",
+                sampled_frames=len(counts), required_passing_frames=required,
+                max_passing_frames=upper, max_scorable_frames=scorable,
+                minimum_scorable_frames=MIN_SCORED, minimum_peripheral_points=MIN_PERIPHERAL)
+
+
+def inspect_coverage(pairs, models):
+    rows = [[] for _ in models]
+    for pair in pairs:
+        points = boundary_points(pair)
+        h, w = pair["image"].shape[:2]
+        for model, observations in zip(models, rows):
+            uv, keep = project_visible(points, (h, w), model)
+            uv = uv[keep]
+            outer = np.max(np.abs(2*uv/[w, h]-1), axis=1) > .65
+            cells = np.unique(np.floor(uv/[w, h]*[8, 5]), axis=0)
+            observations.append(dict(timestamp=pair["ts"], visible=len(uv),
+                                     peripheral=int(outer.sum()), occupied_cells=len(cells)))
+    results = []
+    for observations in rows:
+        bound = coverage_bound([r["visible"] for r in observations])
+        spread = sum(r["peripheral"] >= MIN_PERIPHERAL and r["occupied_cells"] >= MIN_CELLS
+                     for r in observations)
+        results.append(dict(**bound, baseline_spread_frames=spread, observations=observations))
+    return results
+
+
 def score(points, bgr, calibration):
     h, w = bgr.shape[:2]
     uv, keep = project_visible(points, bgr.shape, calibration)
     uv = uv[keep]
-    if len(uv) < 20:
+    if len(uv) < MIN_RETURNS:
         return dict(status='insufficient_edges', points=len(uv)), uv
     gray = cv2.GaussianBlur(cv2.cvtColor(bgr,cv2.COLOR_BGR2GRAY),(5,5),1)
     edges = cv2.Canny(gray,60,150)
@@ -78,16 +125,16 @@ def score(points, bgr, calibration):
 
 
 def passes_boundary_check(row):
-    return (row.get("median_px", np.inf) <= 5 and row.get("occupied_cells", 0) >= 10
-            and row.get("peripheral_points", 0) >= 30 and row.get("better_than_all_controls", False))
+    return (row.get("median_px", np.inf) <= 5 and row.get("occupied_cells", 0) >= MIN_CELLS
+            and row.get("peripheral_points", 0) >= MIN_PERIPHERAL and row.get("better_than_all_controls", False))
 
 
 def summarize_paired(rows, total_frames):
     passing = sum(passes_boundary_check(row["candidate"]) for row in rows)
     result = dict(frames=rows, total_frames=total_frames, unscored_frames=total_frames-len(rows),
                   passing_frames=passing, failed_frames=total_frames-passing,
-                  absolute_check_passed=passing > total_frames/2 and len(rows) >= 6)
-    if len(rows) < 6:
+                  absolute_check_passed=passing > total_frames/2 and len(rows) >= MIN_SCORED)
+    if len(rows) < MIN_SCORED:
         return dict(result, status="insufficient_evidence")
     before, after = [float(np.median([row[key] for row in rows])) for key in ("before", "after")]
     improved = after < before and sum(row["after"] < row["before"] for row in rows) > len(rows)/2
@@ -98,21 +145,19 @@ def summarize_paired(rows, total_frames):
 
 
 def compare_baseline(pairs, baseline, candidate):
-    rows = []
+    rows, counts = [], []
     for pair in pairs:
-        if "scan_to_camera" in pair:
-            boundary = transformed(range_edges(pair["scan_points"]), np.asarray(pair["scan_to_camera"]))
-        else:
-            boundary = range_edges(pair['points'])
+        boundary = boundary_points(pair)
         image = pair['image']
-        shared = (project_visible(boundary, image.shape, baseline)[1] &
-                  project_visible(boundary, image.shape, candidate)[1])
-        if shared.sum() < 20:
+        visible = project_visible(boundary, image.shape, baseline)[1]
+        counts.append(int(visible.sum()))
+        shared = visible & project_visible(boundary, image.shape, candidate)[1]
+        if shared.sum() < MIN_RETURNS:
             continue
         before, after = [score(boundary[shared], image, model)[0] for model in (baseline, candidate)]
         rows.append(dict(timestamp=pair['ts'], points=int(shared.sum()), before=before['median_px'],
                          after=after['median_px'], baseline=before, candidate=after))
-    return summarize_paired(rows, len(pairs))
+    return dict(summarize_paired(rows, len(pairs)), baseline_coverage=coverage_bound(counts))
 
 
 def main(argv=None):

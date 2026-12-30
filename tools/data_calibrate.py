@@ -180,6 +180,7 @@ def parser():
     p.add_argument("--device", default="auto", choices=("auto", "cpu", "mps", "cuda"))
     p.add_argument("--cache", type=Path, default=Path.home()/".cache/dtk/camera_calibrate/depth")
     p.add_argument("--export-training-pairs", type=Path, help="With --inspect, save training images, aligned XYZ arrays and exposure timestamps in a new directory")
+    p.add_argument("--check-coverage", type=Path, help="Check baseline LiDAR support on this window before inference and write JSON")
     p.add_argument("--inspect", action="store_true", help="Validate sampling and seeds without loading a neural model")
     return p
 
@@ -229,6 +230,8 @@ def main(argv=None):
         p.error("Choose one landmark input")
     if not 1 <= args.track_span <= 6:
         p.error("--track-span must be between 1 and 6")
+    if args.check_coverage and (args.auto or args.inspect or args.comparison_window):
+        p.error("--check-coverage uses --start and --seconds directly. Supply --fovs for multiple seeds")
     if args.frames is None:
         args.frames = 40 if args.auto else 20
     if args.auto:
@@ -252,6 +255,7 @@ def main(argv=None):
             p.error("--fovs must contain comma-separated numbers")
         if len(set(seeds)) < 2 or any(not 90 < x < 210 for x in seeds):
             p.error("--fovs needs at least two different FOVs between 90 and 210")
+    if args.fovs and not args.check_coverage:
         args.out.mkdir(parents=True, exist_ok=False)
         original = list(sys.argv[1:] if argv is None else argv)
         child_args = ["--common-domain"]
@@ -341,6 +345,31 @@ def main(argv=None):
         print(f"{camera}: {w}x{h}, {len(pairs)} images aligned to {lidar} through TF (localization unverified)", flush=True)
     else:
         print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
+    if args.check_coverage:
+        from calibration.edges import inspect_coverage
+        models = []
+        for fov in (seeds if args.fovs else [args.fov]):
+            k, d, transform, lens = initial_calibration(args.initial, info, (h, w), edges,
+                pairs[0], args.resize_initial, fov, args.transform)
+            if args.reduce_rational:
+                from calibration.lens import reduce_rational
+                if lens != "rational_polynomial":
+                    p.error("--reduce-rational requires eight OpenCV rational coefficients")
+                d, _ = reduce_rational(d)
+            models.append(dict(fov=fov, K=k.tolist(), D=d.tolist(), T_camera_lidar=transform.tolist(),
+                               distortion_model=lens))
+        reports = inspect_coverage(pairs, models)
+        blocked = any(r["status"] == "insufficient_baseline_returns" for r in reports)
+        result = dict(camera=camera, lidar=lidar, recording=str(Path(args.recording).resolve()),
+                      start=args.start, seconds=args.seconds, requested_frames=args.frames,
+                      width=w, height=h, accepted=False, status="insufficient_baseline_returns" if blocked else "not_ruled_out",
+                      baselines=[dict(model=m, **r) for m, r in zip(models, reports)])
+        with args.check_coverage.open("x") as output:
+            json.dump(result, output, indent=2)
+        for m, r in zip(models, reports):
+            print(f"FOV {m['fov']}: at most {r['max_passing_frames']}/{len(pairs)} frames can pass, "
+                  f"{r['required_passing_frames']} required. Baseline spread in {r['baseline_spread_frames']} frames.")
+        return 2 if blocked else 0
     K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
     reduction = None
     if args.reduce_rational:
@@ -453,7 +482,8 @@ def main(argv=None):
                     diagnostics["warnings"].extend(evidence["warnings"])
                     diagnostics["status"] = "rejected"
             if args.boundary_contrast:
-                from calibration.contrast import boundary_points, distance_field, refine as refine_contrast
+                from calibration.edges import boundary_points
+                from calibration.contrast import distance_field, refine as refine_contrast
                 samples = ((boundary_points(pairs[i]), distance_field(pairs[i]["image"])) for i in frames)
                 k, evidence = refine_contrast(samples, k, d, transform, model)
                 diagnostics["boundary_contrast"] = evidence

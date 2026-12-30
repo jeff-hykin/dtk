@@ -3,14 +3,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates
 from scipy.optimize import minimize
-from calibration.edges import project_visible, range_edges
-from calibration.fit import transformed
-
-
-def boundary_points(pair):
-    if "scan_to_camera" in pair:
-        return transformed(range_edges(pair["scan_points"]), np.asarray(pair["scan_to_camera"]))
-    return range_edges(pair["points"])
+from calibration.edges import project_visible
 
 
 def distance_field(image):

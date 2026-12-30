@@ -4,8 +4,8 @@ import numpy as np
 from scipy.ndimage import map_coordinates
 from scipy.optimize import least_squares
 
-from calibration.contrast import boundary_points, distance_field
-from calibration.edges import project_visible
+from calibration.contrast import distance_field
+from calibration.edges import boundary_points, project_visible
 from calibration.fit import Geometry, project, rays, transformed
 
 

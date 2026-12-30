@@ -244,3 +244,17 @@ dtk data calibrate m20_1122_patrol_49min_depth_60s.mcap front_camera \
 For the R1 controller recording, append `--reduce-rational --depth-convergence --line-boundaries` to the timed Livox example above. The rational reduction is specific to the near-cancelling root pair in that recording. Neither example constitutes a verified calibration.
 
 The geometric refinement can use a synchronized training image even when the paired scan is too sparse for a depth tile. Each cumulative fit still excludes every fourth frame and every frame beyond its cutoff. Compare `training_frames` (depth), `geometry_training_pairs` (available pairs), `pairs_without_depth_tiles` (zero-based indices) and `line_boundaries.boundary_frames` (usable foreground boundaries). If an initialization cannot produce parameters, check `runs[].error` and the corresponding seed log in the output directory.
+
+### Check a comparison window before fitting
+
+The paired boundary test can fail even with perfect intrinsics when too few LiDAR returns are visible in the starting model. Use the same stream, transform, clock, motion correction, seed, sampling and window as the planned comparison. For the second half of the 2–52 s M20 example, run
+
+```sh
+dtk data calibrate m20_1122_patrol_49min_depth_60s.mcap front_camera \
+  --lidar slam_body_points --motion-compensate --fovs 140,172 \
+  --start 27 --seconds 25 --frames 40 --check-coverage support.json
+```
+
+This reads synchronized observations without neural inference. The paired test uses only returns visible in both models. A frame with fewer than 30 visible boundary returns in the baseline cannot supply 30 peripheral matches under any fitted model. Exit 2 indicates an impossible comparison for at least one starting model or an input error. Exit 0 means the count alone does not rule out success. The JSON lists the upper bound for passing frames and the baseline spread separately. Peripheral membership and grid occupancy can change with the fitted model.
+
+In this M20 front development window the 140° baseline allows at most 14 passing frames out of 32. At least 17 are required. For acquisition, include stationary foreground objects with distinct depth jumps against a farther background, at the center and toward every side. Vary the ranges and viewing directions. Reserve separate scenes for verification and record synchronized native images, point clouds, transforms and timestamps. Check the new recording before fitting. Keep the original baseline and thresholds for comparisons.
