@@ -873,3 +873,40 @@ def test_native_shared_fov_recovery():
         error = np.linalg.norm(estimates[-1] - project(check, true_k, true_d, model), axis=1)
         assert np.percentile(error, 95) <= 5
     np.testing.assert_allclose(*estimates, atol=.01, rtol=0)
+
+
+def test_stability_rejects_one_way_drift_in_either_order(tmp_path):
+    y, x = np.mgrid[24:456:31j, 32:608:51j]
+    radius = np.percentile(np.hypot(x - 320, y - 240), 95)
+    from calibration.stability import compare
+    paths = []
+    for name, focal in [('first', 320.), ('second', 320.*(1 - 4.99/radius))]:
+        model = dict(width=640, height=480, camera="camera", distortion_model="plumb_bob",
+                     K=[[focal, 0, 320], [0, focal, 240], [0, 0, 1]], D=[0.]*5,
+                     T_camera_lidar=np.eye(4).tolist())
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(model))
+        paths.append(path)
+    first, second = [compare(order)['comparisons'][0] for order in (paths, paths[::-1])]
+    assert first['forward']['consistent'] and not first['reverse']['consistent']
+    assert first['forward'] == second['reverse']
+    for row in (first, second):
+        assert row['p95_pixels'] > 5 and not row['consistent']
+        assert not row['rig_projection'][0]['consistent']
+    assert first['p95_pixels'] == second['p95_pixels']
+
+
+def test_common_support_requires_both_pixel_grids(tmp_path):
+    from calibration.stability import compare
+    paths = []
+    for name, focal in [('narrow', 48.), ('wide', 36.)]:
+        model = dict(width=32, height=24, camera="camera", distortion_model="plumb_bob",
+                     K=[[focal, 0, 16], [0, focal, 12], [0, 0, 1]], D=[0.]*5)
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(model))
+        paths.append(path)
+    row = compare(paths, threshold_px=10)['comparisons'][0]
+    assert row['forward']['common_support_fraction'] == 1.
+    assert row['reverse']['common_support_fraction'] < .95
+    assert row['common_support_fraction'] == row['reverse']['common_support_fraction']
+    assert not row['consistent']
