@@ -44,7 +44,9 @@ def project_visible(points, shape, calibration):
         angle = np.arctan2(np.linalg.norm(xyz[:, :2], axis=1), xyz[:, 2])
         keep &= angle < inverse_domain(D)[0]
     else:
-        keep &= xyz[:,2] > 0
+        from calibration.lens import radial_limit
+        keep &= (xyz[:,2] > 0) & (np.linalg.norm(xyz[:,:2],axis=1) <
+                                   np.maximum(xyz[:,2],1e-12)*radial_limit(D))
     return uv, keep
 
 

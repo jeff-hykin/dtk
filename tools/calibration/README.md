@@ -201,3 +201,25 @@ For a legacy uptime-clock recording, use --scan-arrival-latency only when its ar
 For older R1 Pro recordings containing left head images, recorded stereo depth, raw Livox offsets and robot TF, use `dtk data calibrate r1-stereo recording.mcap --frames 45 --output result.yaml`. This is the DimOS R1 stereo/LiDAR estimator, adapted from the R1 head-calibration implementation. It jointly fits a camera mounting correction and four pinhole intrinsics with recorded distortion fixed. It reports held-out edge distance and stereo depth error. The reader expects unprefixed CDR topics and the legacy Livox uptime clock. The default scan-end latency assumption is 50 ms. A candidate must pass a 5 px held-out edge check without worsening median stereo depth error. Independent recordings still need to verify transfer before deployment.
 
 For a shared left-head calibration, repeat `--also-fit another.mcap` for additional training patrols and `--verify-on heldout.mcap` for whole patrols reserved for verification. The tool checks the nominal camera and mounting match, freezes the parameters after training, and rejects the candidate if any verification patrol misses the edge or stereo-depth check. Use separate recording sessions from the same physical rig; filenames alone cannot detect copied excerpts.
+
+For a rigid multi-camera rig with overlapping fields of view, try `--motion-compensate --reference-camera /realsense/infrared_left/compressed --reference-info /realsense/infrared_left/camera_info` on a fit to the color camera. This experimental mode uses the auxiliary camera's existing calibration, recorded TF, time-matched natural image features, and local planes from measured LiDAR returns to generate training correspondences. It assumes a static scene, up to 10 ms between camera timestamps, and supports Image and CompressedImage target streams. Accuracy depends on the auxiliary calibration, mounting geometry, feature coverage and surface associations. The lidar-landmarks subcommand can export the same observations for inspection. Use separate time windows for evaluation.
+
+### Checking whether the lens fit is underconstrained
+
+Use `--radial-only` when the principal point, pixel aspect ratio, higher lens coefficients and mounting transform are independently known or deliberately held fixed for a diagnostic. This fits a single focal multiplier and the first radial coefficient. For example, append `--radial-only --depth-convergence` to the R1 command above or `--radial-only` to the M20 automatic workflow. A centered FOV seed assumes square pixels and zero higher distortion. An incorrect assumption can bias all three cumulative fits. Keep the independent validation window separate.
+
+The optional `--reduce-rational` removes a single near-cancelling numerator and denominator root pair from an eight-coefficient camera model. Use only when that pair is a known artifact of the stored fit. The output records both coefficient sets and root positions.
+
+In convergence reports, `supported_drift` measures only rays that invert and project inside both images. Read the peripheral and overall support fractions alongside those values. The original full-grid numbers include clamped rays and remain conservative rejection checks. A model covering less than 95% of the test grid fails even if the valid portion is perfectly repeatable.
+
+### Reviewing synchronized training data
+
+To inspect the fitting observations for a 50-second M20 automatic run, export its 25-second training half. Use the same sampling, time and motion settings as the fit.
+
+```sh
+dtk data calibrate patrol.mcap front_camera --lidar slam_body_points \
+  --start 2 --seconds 25 --frames 40 --motion-compensate --fov 156 \
+  --inspect --export-training-pairs front_pairs
+```
+
+The new directory contains native PNG images, corresponding XYZ arrays in metres, and a JSON manifest with exposure timestamps and the point frame. Every fourth pair is omitted because it is reserved for depth validation. These are raw observations. Pixel-to-point associations must be established independently. For natural landmarks supply matched `xyz_m`, `uv_px` and `timestamps` arrays with one exact manifest timestamp per point to `--landmarks`. For existing surveyed markers, fill in `corners_m` in the exported manifest and pass it to `--tag-survey`. Keep the timestamps so cumulative fits can exclude future measurements. Reserve separate scenes and observations for final verification.

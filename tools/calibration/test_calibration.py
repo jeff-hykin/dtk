@@ -436,12 +436,13 @@ def test_survey_matches_identified_image_corners(tmp_path):
         corners[str(i)] = [[x,40,1],[x+99,40,1],[x+99,139,1],[x,139,1]]
     cv2.imwrite(str(tmp_path/'capture.png'), image)
     survey = dict(camera='front', point_frame='body', width=540, height=240,
-                  captures=[dict(image='capture.png', corners_m=corners)])
+                  captures=[dict(image='capture.png', timestamp=123.456, corners_m=corners)])
     path = tmp_path/'survey.json'
     path.write_text(json.dumps(survey))
     out = tmp_path/'matches.json'
     extract_survey(path,out)
     result = json.loads(out.read_text())
+    assert result['timestamps'] == [123.456] * 12
     assert len(result['uv_px']) == 12
     assert np.max(abs(np.array(result['xyz_m'])[:,:2]-result['uv_px'])) < 1
 
@@ -505,3 +506,80 @@ def test_lidar_surface_track_constraint():
     wrong = k.copy()
     wrong[0,0] *= 1.1
     assert np.max(abs(residual(track,wrong,d,'plumb_bob'))) > 3
+
+
+def test_pinhole_lidar_landmarks_recover_projection(tmp_path):
+    from calibration.landmarks import refine
+    rng = np.random.default_rng(71)
+    xyz = rng.uniform([-.8,-.6,1.5],[.8,.6,3.5],(120,3))
+    k = np.array([[380.,0,320],[0,385.,240],[0,0,1.]])
+    d = np.array([-.07,.025,0.,0.,0.])
+    uv = project(xyz,k,d,'plumb_bob')
+    seed = k.copy()
+    seed[0,0] *= .92
+    path = tmp_path/'reference_matches.json'
+    path.write_text(json.dumps(dict(camera='color',point_frame='scan',width=640,height=480,
+        xyz_m=xyz.tolist(),uv_px=uv.tolist(),timestamps=list(range(120)))))
+    fitted,radial,mount,_ = refine(path,'color','scan',(480,640),seed,d,np.eye(4),False,'plumb_bob',range(100))
+    assert np.max(abs(project(xyz[100:],fitted,radial,'plumb_bob')-uv[100:])) < .01
+
+
+def test_restricted_lens_recovers_focal_scale_and_k1():
+    from calibration.lens import RadialGeometry
+    observations, _, _ = synthetic_observations()
+    seed = K.copy()
+    seed[0, 0] *= 1.04
+    seed[1, 1] *= 1.04
+    geometry = RadialGeometry(seed, D + [.02, 0, 0, 0], np.eye(4), (480, 640))
+    k, d, mount, report = fit(observations, geometry)
+    assert report['optimizer_success']
+    np.testing.assert_allclose(k, K, atol=.5)
+    np.testing.assert_allclose(d, D, atol=.002)
+    np.testing.assert_array_equal(mount, np.eye(4))
+
+
+def test_pinhole_inverse_rejects_fold_and_supports_four_coefficients():
+    d = np.array([-1., 0., 0., 0.])
+    uv = np.array([[0., 0.], [.2, 0.], [.5, 0.]])
+    unit, valid = rays(uv, np.eye(3), d, "plumb_bob", return_valid=True)
+    assert valid.tolist() == [True, True, False]
+    np.testing.assert_allclose(project(unit[valid], np.eye(3), d, "plumb_bob"), uv[valid], atol=1e-12)
+
+
+def test_invalid_rays_do_not_masquerade_as_motion(tmp_path):
+    from calibration.stability import compare
+    model = dict(camera="wide", width=1920, height=1080, distortion_model="equidistant",
+                 K=[[720, 0, 960], [0, 720, 540], [0, 0, 1]], D=[-.102, 0, 0, 0],
+                 T_camera_lidar=np.eye(4).tolist())
+    paths = [tmp_path / name for name in ("first.json", "second.json")]
+    for path in paths:
+        path.write_text(json.dumps(model))
+    result = compare(paths)
+    row = result["comparisons"][0]
+    assert row["common_support_fraction"] < .95
+    assert result["status"] == "unstable"
+    assert row["supported_drift"]["p95_pixels"] < 1e-6
+    assert row["rig_projection"][0]["supported_drift"]["peripheral_p95_pixels"] < 1e-6
+
+
+def test_training_pair_export_keeps_native_coordinates_and_excludes_holdout(tmp_path):
+    from calibration.landmarks import export_training_pairs
+    pairs = [dict(image=np.full((10, 16, 3), i, np.uint8), points=np.array([[i, 1., 2.]]),
+                  ts=i+.125, lidar_frame='body') for i in range(8)]
+    dest = tmp_path/'pairs'
+    export_training_pairs(pairs, 'camera', dest)
+    manifest = json.loads((dest/'survey.json').read_text())
+    assert [c['timestamp'] for c in manifest['captures']] == [.125, 1.125, 2.125, 4.125, 5.125, 6.125]
+    for row in manifest['captures']:
+        pair = pairs[int(row['timestamp'])]
+        np.testing.assert_array_equal(cv2.imread(str(dest/row['image'])), pair['image'])
+        np.testing.assert_array_equal(np.load(dest/row['cloud']), pair['points'])
+    with pytest.raises(FileExistsError):
+        export_training_pairs(pairs, 'camera', dest)
+
+
+def test_cumulative_fit_cannot_inherit_future_data(capsys):
+    from data_calibrate import main
+    with pytest.raises(SystemExit):
+        main(["unused.mcap", "camera", "--depth-convergence", "--iterations", "2"])
+    assert "future data" in capsys.readouterr().err

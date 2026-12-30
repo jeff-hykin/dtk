@@ -143,6 +143,8 @@ def parser():
     p.add_argument("--fit-extrinsics", action="store_true", help="Also refine mounting (+/-0.15 m, +/-0.12 rad per axis)")
     p.add_argument("--out", type=Path, default=Path("camera_calibration"))
     p.add_argument("--tag-survey", type=Path, help="Match AprilTag 36h11 image corners to surveyed XYZ coordinates from stationary captures")
+    p.add_argument("--reference-camera", help="Calibrated auxiliary image stream for automatic LiDAR surface landmarks")
+    p.add_argument("--reference-info", help="CameraInfo topic for the auxiliary camera")
     p.add_argument("--landmarks", type=Path, help="Measured training correspondences JSON for fisheye refinement")
     p.add_argument("--comparison-window", type=float, nargs=2, metavar=("START","SECONDS"), help="Require improvement over the seed on a disjoint time window")
     p.add_argument("--optical-frame", help="Recorded TF optical frame for articulated alignment when the image header uses a stream alias")
@@ -155,6 +157,9 @@ def parser():
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
     p.add_argument("--spatial-sampling", action="store_true", help="Balance LiDAR samples across perspective tile regions")
+    p.add_argument("--radial-only", action="store_true", help="Fit a shared focal scale and k1 only, preserving aspect, center, higher coefficients and mount")
+    p.add_argument("--radial-search", action="store_true", help="Initialize the full fit by profiling depth scale and offset over focal scale and radial distortion")
+    p.add_argument("--reduce-rational", action="store_true", help="Remove one near-cancelling positive rational root pair before calibration")
     p.add_argument("--depth-convergence", action="store_true", help="Refit cumulative thirds of the same Depth Anything and LiDAR observations and report projection drift")
     p.add_argument("--frames", type=int, help="Sample count (40 with --auto, otherwise 20)")
     p.add_argument("--start", type=float, default=0)
@@ -170,12 +175,16 @@ def parser():
     p.add_argument("--revision", default="main")
     p.add_argument("--device", default="auto", choices=("auto", "cpu", "mps", "cuda"))
     p.add_argument("--cache", type=Path, default=Path.home()/".cache/dtk/camera_calibrate/depth")
+    p.add_argument("--export-training-pairs", type=Path, help="With --inspect, save training images, aligned XYZ arrays and exposure timestamps in a new directory")
     p.add_argument("--inspect", action="store_true", help="Validate sampling and seeds without loading a neural model")
     return p
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["lidar-landmarks"]:
+        from calibration.reference_eye import main as extract
+        return extract(argv[1:])
     if argv[:1] == ["r1-stereo"]:
         from calibration.r1_stereo import main as stereo
         return stereo(argv[1:])
@@ -184,6 +193,10 @@ def main(argv=None):
         return verify(argv[1:])
     p = parser()
     args = p.parse_args(argv)
+    if args.depth_convergence and args.iterations != 1:
+        p.error("Cumulative fits require --iterations 1 to avoid initializing earlier windows from future data")
+    if args.export_training_pairs and (not args.inspect or args.fovs):
+        p.error("--export-training-pairs requires --inspect and a single initialization")
     if args.comparison_window:
         start, seconds = args.comparison_window
         if not np.isfinite([start, seconds]).all() or start < 0 or seconds <= 0:
@@ -192,6 +205,10 @@ def main(argv=None):
             p.error("Comparison window overlaps requested recording window")
     if args.articulated_reference and (args.fit_extrinsics or args.transform or args.auto):
         p.error("Articulated alignment currently supports fixed recorded mounting and single-camera fits without --auto")
+    if bool(args.reference_camera) != bool(args.reference_info):
+        p.error("Supply both --reference-camera and --reference-info")
+    if args.reference_camera and (args.landmarks or args.tag_survey or args.articulated_reference or args.map_body_frame or args.clock != "sensor" or not (args.motion_compensate or args.auto)):
+        p.error("Automatic LiDAR landmarks require sensor time, rigid motion compensation and live scans")
     if args.tag_survey and args.landmarks:
         p.error("Choose one landmark input")
     if not 1 <= args.track_span <= 6:
@@ -304,17 +321,39 @@ def main(argv=None):
     else:
         print(f"{camera}: {w}x{h}, {len(pairs)} pairs with {lidar}; max timestamp difference {max(abs(p['dt']) for p in pairs):.4f}s", flush=True)
     K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform)
+    reduction = None
+    if args.reduce_rational:
+        from calibration.lens import reduce_rational
+        if model != "rational_polynomial":
+            p.error("--reduce-rational requires eight OpenCV rational coefficients")
+        D, reduction = reduce_rational(D)
+    if args.radial_only and (args.fit_extrinsics or args.boundary_refinement or args.landmarks or args.reference_camera or args.tag_survey):
+        p.error("--radial-only requires a fixed mount and no subsequent geometry refinement")
+    if args.radial_search and (args.iterations != 1 or not (
+            args.native_depth or (model == "equidistant" and args.rectify_fov is not None))):
+        p.error("Radial search needs one iteration and either --native-depth or fixed --rectify-fov")
     if args.common_domain and model != "equidistant":
         raise ValueError("Common FOV search domain requires an equidistant camera")
     if args.inspect:
+        if args.export_training_pairs:
+            from calibration.landmarks import export_training_pairs
+            export_training_pairs(pairs, camera, args.export_training_pairs)
         print(json.dumps(dict(width=w, height=h, K=K.ravel().tolist(), D=D.tolist(),
                               T_camera_lidar=T.tolist(), distortion_model=model), indent=2))
         return 0
     args.out.mkdir(parents=True, exist_ok=False)
+    if args.reference_camera:
+        from calibration.reference_eye import main as extract
+        args.landmarks = args.out / "reference_landmarks.json"
+        extract([args.recording, camera, "--lidar", lidar, "--reference-camera", args.reference_camera,
+                 "--reference-info", args.reference_info, "--start", str(args.start),
+                 "--seconds", str(args.seconds), "--frames", str(args.frames), "--out", str(args.landmarks)])
     if args.tag_survey:
         from calibration.landmarks import extract_survey
         args.landmarks = args.out / "detected_landmarks.json"
         extract_survey(args.tag_survey, args.landmarks)
+    if args.depth_convergence and args.landmarks and "timestamps" not in json.loads(args.landmarks.read_text()):
+        raise ValueError("Cumulative landmark fits require individual target exposure timestamps")
     baseline = (K.copy(), D.copy(), T.copy())
     motion_diagnostics = []
     for pair in pairs:
@@ -351,6 +390,9 @@ def main(argv=None):
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
         geometry = Geometry(K, D, T, (h, w), args.fit_extrinsics, common_domain=args.common_domain)
+        if args.radial_only:
+            from calibration.lens import RadialGeometry
+            geometry = RadialGeometry(K, D, T, (h, w))
         surface_tracks = None
         if args.surface_tracks:
             if model == "equidistant" or not args.motion_compensate or args.fit_extrinsics:
@@ -358,7 +400,27 @@ def main(argv=None):
             from calibration.surface_tracks import collect
             surface_tracks = collect(pairs, K, D, T, model, span=args.track_span)
         def fit_candidate(items):
-            k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks)
+            start = None
+            if args.radial_search:
+                from calibration.lens import RadialGeometry, radial_search
+                radial = RadialGeometry(K, D, T, (h,w))
+                x, search = radial_search(items, radial)
+                if args.radial_only:
+                    start = x
+                else:
+                    start = geometry.start.copy()
+                    start[:2] += x[0]
+                    start[4] = x[1]
+                    if model == "equidistant":
+                        # Match the physical k2 under Geometry's positive-slack transform.
+                        from calibration.fit import radial_floor
+                        slack = D[1]-radial_floor(D[0])
+                        start[5] = slack*np.log(max(D[1]-radial_floor(D[0]+x[1]), 1e-12)/slack)
+                    start = np.clip(start, geometry.lower, geometry.upper)
+                search["initial_parameters"] = start.tolist()
+            k, d, transform, diagnostics = fit(items, geometry, args.max_nfev, surface_tracks, start)
+            if args.radial_search:
+                diagnostics["radial_search"] = search
             if args.boundary_refinement:
                 from calibration.boundary_fit import refine as refine_boundaries
                 training_frames = sorted({o.frame for o in items if o.frame % 4 != 3})
@@ -366,14 +428,16 @@ def main(argv=None):
                     [pairs[i] for i in training_frames], k, d, transform, model)
             if args.landmarks:
                 from calibration.landmarks import refine
-                if model != "equidistant":
-                    raise ValueError("Measured landmark refinement requires fisheye geometry")
                 k, d, transform, diagnostics["landmark_refinement"] = refine(
                     args.landmarks, camera, pairs[0]["lidar_frame"], (h, w),
-                    k, d, transform, args.fit_extrinsics)
+                    k, d, transform, args.fit_extrinsics, model, [pairs[o.frame]["ts"] for o in items if o.frame % 4 != 3])
+                if diagnostics["landmark_refinement"].get("status") == "insufficient_evidence":
+                    diagnostics["warnings"].append("Too few landmark measurements in the fitted interval")
+                    diagnostics["status"] = "rejected"
             return k, d, transform, diagnostics
 
         prefix_paths = []
+        prefix_counts = []
         if args.depth_convergence:
             from calibration.stability import compare
             for limit in (len(pairs)//3, 2*len(pairs)//3):
@@ -382,16 +446,22 @@ def main(argv=None):
                 path = folder / f"prefix_{limit}.json"
                 path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
                     K=pk.tolist(), D=pd.tolist(), T_camera_lidar=pt.tolist(), end_timestamp=pairs[limit-1]["ts"],
-                    frames=limit, diagnostics=diagnostics), indent=2))
+                    frames=limit, start_timestamp=pairs[0]["ts"], diagnostics=diagnostics), indent=2))
                 prefix_paths.append(path)
+                prefix_counts.append(diagnostics["training_frames"])
         K, D, T, report = fit_candidate(obs)
         if args.depth_convergence:
             path = folder / "prefix_full.json"
             path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
                 K=K.tolist(), D=D.tolist(), T_camera_lidar=T.tolist(), end_timestamp=pairs[-1]["ts"],
-                frames=len(pairs), diagnostics=report), indent=2))
+                frames=len(pairs), start_timestamp=pairs[0]["ts"], diagnostics=report), indent=2))
             prefix_paths.append(path)
             trajectory = [compare(prefix_paths[i:i+2]) for i in range(2)]
+            prefix_counts.append(report["training_frames"])
+            report["cumulative_training_frames"] = prefix_counts
+            if any(b <= a for a, b in zip(prefix_counts, prefix_counts[1:])):
+                report["warnings"].append("A cumulative window added no usable training frames")
+                report["status"] = "rejected"
             report["depth_convergence"] = trajectory
             if any(step["status"] != "consistent" for step in trajectory):
                 report["warnings"].append("Cumulative depth fits exceed the temporal projection stability limit")
@@ -414,7 +484,15 @@ def main(argv=None):
         motion_warning = "Estimated synchronization motion displacement exceeds 5 pixels; compensate motion or use a slower/static window"
     if motion_warning:
         status = "rejected"
-    result = dict(status=status, motion_warning=motion_warning, accepted=False, geometric_validation="not_established", camera=camera, lidar=lidar, width=w, height=h,
+    if model != "equidistant":
+        from calibration.fit import rays
+        y, x = np.mgrid[.05*h:.95*h:31j, .05*w:.95*w:51j]
+        _, valid = rays(np.column_stack((x.ravel(),y.ravel())), K, D, model, return_valid=True)
+        report["inverse_support_fraction"] = float(valid.mean())
+        if valid.mean() < .95:
+            report["warnings"].append("Pinhole inverse covers less than 95% of the evaluation grid")
+            report["status"] = status = "rejected"
+    result = dict(status=status, radial_only=args.radial_only, rational_reduction=reduction, motion_warning=motion_warning, accepted=False, geometric_validation="not_established", camera=camera, lidar=lidar, width=w, height=h,
                   distortion_model=model, K=K.ravel().tolist(), D=D.tolist(), T_camera_lidar=T.tolist(),
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,

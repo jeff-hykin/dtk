@@ -43,10 +43,9 @@ def inverse_domain_excess(uv,K,D):
 
 def rays(uv, K, D, model, return_valid=False):
     if model != "equidistant":
-        xy = cv2.undistortPoints(np.asarray(uv, float).reshape(-1, 1, 2), K, D).reshape(-1, 2)
-        xyz = np.column_stack([xy, np.ones(len(xy))])
-        unit=xyz / np.linalg.norm(xyz, axis=1)[:, None]
-        return (unit,np.isfinite(unit).all(1)) if return_valid else unit
+        from calibration.lens import unproject
+        unit, valid = unproject(uv, K, D)
+        return (unit, valid) if return_valid else unit
     xy = (uv - K[:2, 2]) / [K[0, 0], K[1, 1]]
     rd = np.linalg.norm(xy, axis=1)
     limit,maximum=inverse_domain(D)
@@ -146,7 +145,9 @@ def observations(pairs, K, D, T, model, infer, output, size=384, max_points=800,
         camera_valid = ((distance > 0.5) & (distance < 60) & (raw[:, 0] >= 2) & (raw[:, 0] < w-3)
                         & (raw[:, 1] >= 2) & (raw[:, 1] < h-3))
         if model != "equidistant":
-            camera_valid &= xyz[:, 2] > 0.1
+            from calibration.lens import radial_limit
+            camera_valid &= (xyz[:, 2] > .1) & (np.linalg.norm(xyz[:, :2], axis=1) <
+                                               np.maximum(.01, xyz[:, 2])*radial_limit(D))
         for tile, rotation in enumerate(tile_rotations()):
             view, mask, focal = tile_image(pair["image"], K, D, model, rotation, size)
             if mask.mean() < 0.45:
@@ -194,6 +195,16 @@ def observations(pairs, K, D, T, model, infer, output, size=384, max_points=800,
     return result
 
 
+def radial_floor(k1):
+    umax = np.deg2rad(100)**2
+    locations = [umax]
+    if k1 < 0:
+        stationary = -2*.94/(3*k1)
+        if stationary < umax:
+            locations.append(stationary)
+    return max((-.94-3*k1*u)/(5*u*u) for u in locations)
+
+
 class Geometry:
     def __init__(self, K, D, T, size, fit_extrinsics=False, common_domain=False):
         self.K, self.D, self.T = K.copy(), D.copy(), T.copy()
@@ -225,20 +236,12 @@ class Geometry:
             # For derivative 1+3*k1*u+5*k2*u^2, enforce >=0.06 on
             # u in [0, radians(100)^2]. Maximize the exact lower bound
             # on k2 at the endpoint and its interior stationary point.
-            def lower_bound(k1):
-                umax = np.deg2rad(100)**2
-                locations = [umax]
-                if k1 < 0:
-                    stationary = -2*.94/(3*k1)
-                    if stationary < umax:
-                        locations.append(stationary)
-                return max((-.94-3*k1*u)/(5*u*u) for u in locations)
             # Positive slack removes the flat region created by max(k2, floor).
             # The latent coordinate has unit derivative at the seed.
-            seed_slack = self.D[1]-lower_bound(self.D[0])
+            seed_slack = self.D[1]-radial_floor(self.D[0])
             if seed_slack <= 0:
                 raise ValueError("Seed fisheye must lie strictly inside the monotonic domain")
-            D[1] = lower_bound(D[0]) + seed_slack*np.exp(x[5]/seed_slack)
+            D[1] = radial_floor(D[0]) + seed_slack*np.exp(x[5]/seed_slack)
         if self.extrinsics:
             R = Rotation.from_rotvec(x[6:9]).as_matrix()
             T[:3, :3] = R @ T[:3, :3]
@@ -256,7 +259,7 @@ def affine_start(obs, K, D, T, subset=None):
     return np.log(a), b
 
 
-def fit(observations, geometry, max_nfev=100, surface_tracks=None):
+def fit(observations, geometry, max_nfev=100, surface_tracks=None, start=None):
     train = [o for o in observations if o.frame % 4 != 3]
     held = [o for o in observations if o.frame % 4 == 3]
     if len({o.frame for o in train}) < 4 or len({o.frame for o in held}) < 1:
@@ -267,7 +270,9 @@ def fit(observations, geometry, max_nfev=100, surface_tracks=None):
         frames = {o.frame for o in train}
         tracks = [t for t in surface_tracks if t["frame"] in frames and t["next_frame"] in frames]
     n = geometry.count
-    x0 = np.r_[geometry.start, np.concatenate([affine_start(o, geometry.K, geometry.D, geometry.T) for o in train])]
+    start = geometry.start if start is None else start
+    initial = geometry.unpack(start)
+    x0 = np.r_[start, np.concatenate([affine_start(o, *initial) for o in train])]
     lower = np.r_[geometry.lower, np.tile([-12, -10], len(train))]
     upper = np.r_[geometry.upper, np.tile([5, 10], len(train))]
     x0 = np.clip(x0, lower + 1e-8, upper - 1e-8)
@@ -379,13 +384,17 @@ class NativeObservation:
 def native_observations(pairs, K, D, T, infer, max_points):
     result = []
     rng = np.random.default_rng(42)
+    from calibration.lens import radial_limit
+    limit = radial_limit(D)
     for index, pair in enumerate(pairs):
         image = pair['image']
         h, w = image.shape[:2]
         xyz = transformed(pair['points'], T)
         uv = project(xyz, K, D, 'plumb_bob')
         distance = np.linalg.norm(xyz, axis=1)
-        ids = np.flatnonzero((xyz[:,2] > .1) & (distance > .5) & (distance < 60) &
+        ids = np.flatnonzero((xyz[:,2] > .1) &
+                              (np.linalg.norm(xyz[:,:2],axis=1) < np.maximum(.01,xyz[:,2])*limit) &
+                              (distance > .5) & (distance < 60) &
                               (uv > 3).all(1) & (uv < [w-4,h-4]).all(1))
         order = ids[np.argsort(distance[ids])]
         cells = (uv[order]//3).astype(int)

@@ -6,6 +6,18 @@ import numpy as np
 from calibration.fit import project, rays
 
 
+def supported_drift(error, valid, peripheral):
+    """Exclude clamped inverse rays from physical drift while retaining the full-grid gate."""
+    def percentile(mask):
+        return float(np.percentile(error[mask], 95)) if mask.any() else None
+
+    return dict(valid_rays=int(valid.sum()), grid_rays=len(valid),
+                p95_pixels=percentile(valid),
+                center_p95_pixels=percentile(valid & ~peripheral),
+                peripheral_p95_pixels=percentile(valid & peripheral),
+                peripheral_support_fraction=float(valid[peripheral].mean()))
+
+
 def compare(paths, threshold_px=5.0):
     calibrations = [json.loads(Path(p).read_text()) for p in paths]
     if len(calibrations) < 2:
@@ -28,6 +40,7 @@ def compare(paths, threshold_px=5.0):
             error = np.linalg.norm(target-uv, axis=1)
             peripheral = np.maximum(abs(uv[:,0]-w/2)/(w/2),abs(uv[:,1]-h/2)/(h/2))>0.65
             results.append(dict(first=str(paths[i]), second=str(paths[j]),
+                supported_drift=supported_drift(error, inside, peripheral),
                 median_pixels=float(np.median(error)), p95_pixels=float(np.percentile(error,95)),
                 peripheral_p95_pixels=float(np.percentile(error[peripheral],95)),
                 common_support_fraction=float(inside.mean()), inverse_support_fraction=float((invertible & other_invertible).mean()),
@@ -44,7 +57,8 @@ def compare(paths, threshold_px=5.0):
                     valid &= invertible & (np.linalg.norm(back-xyz/np.maximum(np.linalg.norm(xyz,axis=1)[:,None],1e-12),axis=1)<1e-5)
                     valid &= (pixels[:,0]>=0)&(pixels[:,0]<w)&(pixels[:,1]>=0)&(pixels[:,1]<h)
                     err=np.linalg.norm(pixels-uv,axis=1)
-                    rig.append(dict(range_m=distance,p95_pixels=float(np.percentile(err,95)),
+                    rig.append(dict(range_m=distance,supported_drift=supported_drift(err, valid, peripheral),
+                                    p95_pixels=float(np.percentile(err,95)),
                                     median_pixels=float(np.median(err)),common_support_fraction=float(valid.mean()),
                                     consistent=bool(np.percentile(err,95)<=threshold_px and valid.mean()>=.95)))
                 results[-1]['rig_projection']=rig
