@@ -280,3 +280,43 @@ For automatic fisheye fits, `--line-boundaries` uses a shared search range acros
 ### Interpreting projection stability
 
 Each comparison samples a 51 by 31 native pixel grid from 5% to 95% of the image dimensions, then repeats the projection with the two calibrations exchanged. A wider lens can see rays that a narrower lens cannot. The summary reports the larger directional error and lower directional support. See `forward` and `reverse` for the individual results. Each direction requires at least 95% valid shared rays and at most 5 pixels of 95th-percentile drift on both the original grid and the supported subset. When both mounts are present the same checks also apply at 1, 3 and 10 metres. The supported center and peripheral statistics exclude invalid inversions. Historical one-way reports can overstate coverage. Recompute them from saved calibration JSON files before comparison.
+
+### Reserve a final evaluation for an automatic run
+
+Use `--auto --final-plan plan.json` only with new recordings and independent measurements. Keep every recording previously inspected for tuning in development. The operator must verify that the scenes are new, the rig is unchanged, and the correspondences were identified independently of any candidate projection. File and timestamp checks cannot prove those facts. If the results inform a change, reserve new scenes before evaluating the next version.
+
+Prepare a plan with file paths relative to the plan file. Choose the first FOV as the deployment candidate before running. Every starting model must pass every scene.
+
+```json
+{
+  "independent_scenes": true,
+  "independent_measurements": true,
+  "scenes": [
+    {
+      "id": "stationary-foreground",
+      "recording": "reserved.mcap",
+      "measurements": "reserved-survey.json",
+      "survey": true,
+      "start": 2,
+      "seconds": 25,
+      "frames": 40
+    }
+  ]
+}
+```
+
+For example, with new development and final recordings on the same rig, run
+
+```sh
+dtk data calibrate development.mcap front_camera --lidar slam_body_points \
+  --auto --fovs 140,172 --line-boundaries --spatial-sampling \
+  --start 2 --seconds 50 --frames 40 --final-plan plan.json --out evaluated_front
+```
+
+Repeat for each camera with its own measurements and output directory. Reserve different scenes with stationary depth discontinuities near each side and in the center. Include several ranges, unrectified native images, synchronized scans, sensor timestamps and complete TF. Use the same topic names, frame IDs and acquisition settings as in development. Keep the sampling windows disjoint even after timestamp matching. For each scene provide at least 12 distinct measured native pixels in each of the center and outer regions, with at least 12 valid paired projections per region.
+
+With `survey: true`, use the tag survey format above. Each capture must specify the exact sampled exposure `timestamp` and measured `corners_m`. The verifier detects corners directly in the reserved MCAP images. Any external image field is ignored. Alternatively omit `survey` and provide independently matched `xyz_m`, `uv_px`, and `timestamps` arrays in the landmark format. All timestamps must match sampled frames in the reserved scene. Record the timestamps during acquisition or prepare the measurements separately from fitting. For articulated alignment, the point frame is the aligned optical frame at exposure time.
+
+The tool skips reserved data if development checks fail. Otherwise it writes `final/protocol.json` before opening the reserved scenes. This records the thresholds, models, selected index, sampling plan, software hashes and development recording digest. It rejects identical recordings and overlapping sampled time intervals. Each model needs valid measured projections with p90 error at most 5 px in both regions, paired improvement over its FOV baseline, and both paired and standalone boundary checks passing a strict majority of frames. The boundary criteria remain 5 px median, 30 peripheral returns, 10 occupied cells and a better median than all four 30 px shifts.
+
+Inspect `final/evaluation.json`, the per-scene measurements, and the selected model's before/after overlays and five perspective views. Only a passing run writes `final/calibration.json` and exits 0. The individual seed files retain their development status. A protocol hash supports later comparison. Store it with the artifacts to audit changes. The current M20 and R1 development results do not qualify for deployment.

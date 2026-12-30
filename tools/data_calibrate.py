@@ -137,6 +137,7 @@ def parser():
     p.add_argument("--common-domain", action="store_true", help="Use a shared physical lens search domain across FOV starts (automatic with --fovs)")
     p.add_argument("--rectify-fov", type=float, help="Use a fixed FOV rectification/depth bank for every initialization (diagnostic control)")
     p.add_argument("--auto", action="store_true", help="Fit multiple starts (pinhole with --native-depth, otherwise fisheye) on the first half of the window and evaluate LiDAR boundary alignment on the second half")
+    p.add_argument("--final-plan", type=Path, help="With --auto, freeze successful development fits before evaluating reserved MCAP scenes and independent measurements")
     p.add_argument("--fovs", help="Comma-separated FOV initializations; run all and check projection stability")
     p.add_argument("--fov", type=float, help="Initialize a zero-distortion lens (pinhole with --native-depth, otherwise fisheye) from horizontal FOV in degrees, ignoring CameraInfo")
     p.add_argument("--transform", help="JSON containing T_camera_lidar, independent of intrinsics")
@@ -206,6 +207,8 @@ def main(argv=None):
         return verify(argv[1:])
     p = parser()
     args = p.parse_args(argv)
+    if args.final_plan and not args.auto:
+        p.error("--final-plan requires --auto")
     if args.line_boundaries and (args.boundary_contrast or args.boundary_refinement or args.radial_only
                                  or args.iterations != 1 or not (args.auto or args.comparison_window)):
         p.error("--line-boundaries needs one iteration, no other boundary or radial-only mode and --auto or --comparison-window")
@@ -279,10 +282,10 @@ def main(argv=None):
                 continue
             if args.auto and item == "--auto":
                 continue
-            if item in ("--fovs", "--out"):
+            if item in ("--fovs", "--out", "--final-plan"):
                 skip = True
                 continue
-            if item.startswith("--fovs=") or item.startswith("--out="):
+            if item.startswith(("--fovs=", "--out=", "--final-plan=")):
                 continue
             child_args.append(item)
         if args.auto:
@@ -353,9 +356,20 @@ def main(argv=None):
                         report.update(status="rejected", reason="Too few frames pass independent LiDAR boundary checks")
                 except ValueError as error:
                     report.update(status="rejected", reason=f"Insufficient validation evidence: {error}")
+        if args.final_plan:
+            from calibration.final_check import finalize
+            try:
+                passed, checksum = finalize(args, report, overlays)
+                report.update(status="accepted" if passed else "rejected", accepted=passed,
+                              protocol_sha256=checksum, final_evaluation=str(args.out/"final/evaluation.json"),
+                              reason="All frozen checks passed" if passed else "Failed frozen geometric checks")
+                if passed:
+                    report["calibration"] = str(args.out/"final/calibration.json")
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                report.update(status="rejected", accepted=False, final_error=str(error))
         (args.out/"multistart.json").write_text(json.dumps(report, indent=2)+"\n")
         print(json.dumps(report, indent=2))
-        return 2
+        return 0 if report["accepted"] else 2
     upper_fov = 180 if args.native_depth else 210
     if args.fov is not None and not 30 < args.fov < upper_fov:
         p.error(f"--fov must be between 30 and {upper_fov} degrees")
@@ -594,7 +608,7 @@ def main(argv=None):
                   transform_convention="camera optical (right/down/forward) <- lidar, metres",
                   recording=str(Path(args.recording).resolve()), depth_model=infer.identity,
                   native_depth=args.native_depth, native_sampling_fov=args.native_sampling_fov, fixed_rectification_fov=args.rectify_fov, common_search_domain=args.common_domain,
-                  point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
+                  camera_frame=pairs[0]["camera_frame"], point_frame=pairs[0]["lidar_frame"], map_body_frame=args.map_body_frame,
                   map_alignment=[dict(ts=pair["ts"], source_frame=pair["map_source_frame"],
                                       T_body_map=pair["T_body_map"]) for pair in pairs] if args.map_body_frame else None,
                   scan_arrival_latency=args.scan_arrival_latency, livox_deskew=args.livox_deskew, articulated_reference=args.articulated_reference, scan_alignment=[dict(timestamp=p["ts"], cloud_timestamp=None if args.livox_deskew else p["ts"]+p["dt"], source=p["source_frame"], transform=p["scan_to_camera"]) for p in pairs] if args.articulated_reference else None,
