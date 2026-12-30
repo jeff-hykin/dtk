@@ -3,14 +3,14 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.ndimage import distance_transform_edt, map_coordinates
-from calibration.edges import range_edges, project_visible
+from calibration.edges import boundary_points, project_visible
 from calibration.fit import project, transformed
 
 
 def refine(pairs, K, D, T, model):
     samples = []
     for pair in pairs:
-        points = range_edges(pair['points'])
+        points = boundary_points(pair)
         gray = cv2.cvtColor(pair['image'], cv2.COLOR_BGR2GRAY)
         uv, valid = project_visible(points, gray.shape, dict(K=K, D=D, T_camera_lidar=T,
                                                               distortion_model=model))

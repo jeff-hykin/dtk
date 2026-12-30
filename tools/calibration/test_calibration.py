@@ -768,3 +768,16 @@ def test_landmark_training_filters_prefix_before_removing_duplicates(tmp_path):
     second = refine(*args, training_timestamps=[1, 2])[-1]
     assert second['points'] == 12 and second['duplicate_measurements_removed'] == 12
     assert second['training_median_px'] < .01
+
+
+def test_rigid_scan_boundaries_follow_cloud_translation():
+    from calibration.edges import range_edges, boundary_points
+    rng = np.random.default_rng(43)
+    directions = np.column_stack((np.ones(300), rng.uniform(-.06, .06, (300, 2))))
+    cloud = directions * np.where(directions[:, 1:2] > 0, 4., 2.)
+    rotation = Rotation.from_rotvec([.08, .3, -.1]).as_matrix()
+    origin = np.array([.05, .12, -.04])
+    aligned = cloud @ rotation.T + origin
+    expected = range_edges(cloud) @ rotation.T + origin
+    assert len(expected) and len(range_edges(aligned)) != len(expected)
+    np.testing.assert_allclose(boundary_points(dict(points=aligned, scan_origin=origin)), expected)

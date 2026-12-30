@@ -94,7 +94,10 @@ For moving rigs, `--motion-compensate` interpolates the unique moving TF ancesto
 and transforms each complete cloud to the image timestamp. It refuses extrapolation,
 pose gaps >0.25s, and ambiguous moving ancestors. This does not deskew individual
 returns or correct independently moving objects. Verify TF clock and cloud frame
-semantics before use.
+semantics before use. Range jumps are computed relative to the cloud-frame
+origin at the scan timestamp. For scans already merged into a robot body frame,
+this is a proxy for the physical emitter position. A fused cloud can contain
+returns from several distinct origins, which can make occlusion edges ambiguous.
 
 `--rectify-fov 156` fixes the perspective/depth bank for all initializations. This
 is an experimental control for seed-dependent neural predictions, not a claim

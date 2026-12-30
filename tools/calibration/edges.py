@@ -35,6 +35,9 @@ def range_edges(points):
 def boundary_points(pair):
     if "scan_to_camera" in pair:
         return transformed(range_edges(pair["scan_points"]), np.asarray(pair["scan_to_camera"]))
+    if "scan_origin" in pair:
+        origin = np.asarray(pair["scan_origin"])
+        return range_edges(pair["points"] - origin) + origin
     return range_edges(pair["points"])
 
 
@@ -177,7 +180,7 @@ def main(argv=None):
     calibrations=[json.loads(Path(x).read_text()) for x in a.calibrations]
     results=[]
     for i,pair in enumerate(pairs):
-        boundary=range_edges(pair['points'])
+        boundary=boundary_points(pair)
         for j,c in enumerate(calibrations):
             diagnostic,uv=score(boundary,pair['image'],c)
             results.append(dict(frame=i,timestamp=pair['ts'],calibration=a.calibrations[j],**diagnostic))

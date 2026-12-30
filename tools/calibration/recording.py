@@ -428,6 +428,9 @@ def read_recording(path, camera, lidar=None, *, frames=20, seconds=60, start=0, 
                 if len(corrections) != 1:
                     raise ValueError("Motion compensation requires exactly one moving TF ancestor with complete time coverage")
                 correction = corrections[0]
+                # Carry the cloud-frame origin through translation. Angular range
+                # discontinuities are defined at acquisition, before synchronization.
+                p["scan_origin"] = correction[:3, 3].copy()
                 p["points"] = p["points"] @ correction[:3,:3].T + correction[:3,3]
                 p["motion_compensated"] = True
         if deskew:
