@@ -430,6 +430,11 @@ def main(argv=None):
         for m, r in zip(models, reports):
             print(f"FOV {m['fov']}: at most {r['max_passing_frames']}/{len(pairs)} frames can pass, "
                   f"{r['required_passing_frames']} required. Baseline spread in {r['baseline_spread_frames']} frames.")
+            for name, counts in r["outer_quadrants"].items():
+                print(f"  {name}: median {counts['median_returns']:g} returns, "
+                      f"{counts['median_boundaries']:g} depth boundaries")
+            if r["baseline_spread_frames"] < r["required_passing_frames"]:
+                print("  Sparse baseline spread. Check the outer quadrants before recording more data.")
         return 2 if blocked else 0
     K, D, T, model = initial_calibration(args.initial, info, (h, w), edges, pairs[0], args.resize_initial, args.fov, args.transform, pinhole=args.native_depth)
     reduction = None

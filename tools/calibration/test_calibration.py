@@ -963,3 +963,20 @@ def test_fit_failures_preserve_simultaneous_causes():
                   comparison_window=dict(status="insufficient_evidence", reason="sparse edges"))
     assert fit_failures(result) == ["bound", "missing poses",
         "Final held-out depth error did not improve over the initial lens", "sparse edges"]
+
+
+def test_coverage_separates_missing_returns_from_missing_depth_jumps(monkeypatch):
+    from calibration import edges
+    monkeypatch.setattr(edges, "boundary_points", lambda pair: pair["points"][:1])
+    model = dict(K=K, D=np.zeros(5), T_camera_lidar=np.eye(4), distortion_model="plumb_bob")
+    uv = np.array([[70, 65], [550, 65], [310, 235], [10, 10], [70, 400]])
+    xyz = np.column_stack((uv, np.ones(len(uv)))) @ np.linalg.inv(K).T
+    pairs = [dict(ts=0, image=np.zeros((480, 640, 3)), points=xyz)]
+    result = edges.inspect_coverage(pairs, [model])[0]
+    assert result["observations"][0]["peripheral"] == 1
+    q = result["outer_quadrants"]
+    assert q["top_left"]["median_boundaries"] == q["top_left"]["median_returns"] == 1
+    assert q["top_right"]["frames_without_boundaries"] == 1
+    assert q["top_right"]["frames_without_returns"] == 0
+    assert q["bottom_left"]["median_returns"] == 1
+    assert q["bottom_right"]["frames_without_returns"] == 1

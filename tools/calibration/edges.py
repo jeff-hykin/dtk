@@ -79,6 +79,16 @@ def coverage_bound(counts):
                 minimum_scorable_frames=MIN_SCORED, minimum_peripheral_points=MIN_PERIPHERAL)
 
 
+def peripheral_counts(uv, shape):
+    """Count the outer region by quadrant in native image coordinates."""
+    h, w = shape[:2]
+    q = 2 * uv / [w, h] - 1
+    outer = q[np.max(np.abs(q), axis=1) > .65]
+    bins = (outer[:, 0] >= 0).astype(int) + 2 * (outer[:, 1] >= 0)
+    return dict(zip(("top_left", "top_right", "bottom_left", "bottom_right"),
+                    np.bincount(bins, minlength=4).tolist()))
+
+
 def inspect_coverage(pairs, models):
     rows = [[] for _ in models]
     for pair in pairs:
@@ -87,16 +97,28 @@ def inspect_coverage(pairs, models):
         for model, observations in zip(models, rows):
             uv, keep = project_visible(points, (h, w), model)
             uv = uv[keep]
-            outer = np.max(np.abs(2*uv/[w, h]-1), axis=1) > .65
+            outer = peripheral_counts(uv, (h, w))
+            raw_uv, raw_keep = project_visible(pair["points"], (h, w), model)
+            raw = peripheral_counts(raw_uv[raw_keep], (h, w))
             cells = np.unique(np.floor(uv/[w, h]*[8, 5]), axis=0)
             observations.append(dict(timestamp=pair["ts"], visible=len(uv),
-                                     peripheral=int(outer.sum()), occupied_cells=len(cells)))
+                                     peripheral=sum(outer.values()), occupied_cells=len(cells),
+                                     outer_returns=raw, outer_boundaries=outer))
     results = []
     for observations in rows:
         bound = coverage_bound([r["visible"] for r in observations])
         spread = sum(r["peripheral"] >= MIN_PERIPHERAL and r["occupied_cells"] >= MIN_CELLS
                      for r in observations)
-        results.append(dict(**bound, baseline_spread_frames=spread, observations=observations))
+        quadrants = {}
+        for name in observations[0]["outer_returns"] if observations else ():
+            raw = [r["outer_returns"][name] for r in observations]
+            edges = [r["outer_boundaries"][name] for r in observations]
+            quadrants[name] = dict(median_returns=float(np.median(raw)),
+                                   median_boundaries=float(np.median(edges)),
+                                   frames_without_returns=raw.count(0),
+                                   frames_without_boundaries=edges.count(0))
+        results.append(dict(**bound, baseline_spread_frames=spread, outer_quadrants=quadrants,
+                            observations=observations))
     return results
 
 
