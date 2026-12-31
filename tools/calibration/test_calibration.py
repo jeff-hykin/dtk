@@ -980,3 +980,27 @@ def test_coverage_separates_missing_returns_from_missing_depth_jumps(monkeypatch
     assert q["top_right"]["frames_without_returns"] == 0
     assert q["bottom_left"]["median_returns"] == 1
     assert q["bottom_right"]["frames_without_returns"] == 1
+
+
+def test_fixed_line_sampling_keeps_selected_returns_and_weights_across_starts(monkeypatch):
+    from calibration import line_boundaries as lb
+    rng = np.random.default_rng(25)
+    cloud = rng.uniform([-3, -2, 1], [3, 2, 2], (300, 3))
+    sampling = dict(K=K, D=D, T_camera_lidar=np.eye(4), distortion_model="equidistant")
+    pairs = [dict(image=np.zeros((480, 640, 3), np.uint8), points=cloud)] * 4
+    contours = [np.column_stack([np.linspace(50, 550, 25), np.full(25, y)])
+                for y in range(90, 400, 50)]
+    monkeypatch.setattr(lb, "arcs", lambda image: contours)
+    monkeypatch.setattr(lb, "boundary_points", lambda pair: pair["points"])
+    monkeypatch.setattr(lb, "distance_field", lambda image: np.ones(image.shape[:2]))
+    def solve(focal, reference):
+        k = K.copy()
+        k[0, 0] = k[1, 1] = focal
+        _, _, result = lb.refine(pairs, k, D, np.eye(4), "equidistant", max_nfev=1,
+                                 common_domain=True, sampling=reference)
+        return result["selection_sha256"]
+    assert solve(220., None) != solve(340., None)
+    assert solve(220., sampling) == solve(340., sampling)
+    points, weights = lb.select_boundaries(cloud, (480, 640), sampling)
+    assert 20 <= len(points) < len(cloud)
+    assert weights @ weights == pytest.approx(1.)

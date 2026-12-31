@@ -123,8 +123,8 @@ def test_every_seed_must_pass_frozen_checks(tmp_path, monkeypatch, failure):
     assert len(json.loads((root/'evaluation.json').read_text())['scenes'][0]['checks']) == 2
 
 
-@pytest.mark.parametrize("same_evidence", [True, False])
-def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, monkeypatch, same_evidence):
+@pytest.mark.parametrize("same_evidence,same_lines", [(True, True), (False, True), (True, False)])
+def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, monkeypatch, same_evidence, same_lines):
     """Exercise CLI plumbing and actual edge/landmark scoring on synthetic data."""
     import cv2
     import shutil
@@ -149,8 +149,15 @@ def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, mo
 
     def run(command, **kwargs):
         child = cli.parser().parse_args(command[2:])
-        assert child.final_plan is None
+        assert child.final_plan is None and child.fixed_line_sampling
         shutil.copytree(tmp_path/str(int(child.fov)), child.out)
+        path = child.out / "calibration.json"
+        result = json.loads(path.read_text())
+        hashes = ["1"*64, "2"*64, "3"*64]
+        if child.fov == 172 and not same_lines:
+            hashes[1] = "4"*64
+        result["iterations"][0]["line_selections"] = hashes
+        path.write_text(json.dumps(result))
         return SimpleNamespace(returncode=0)
 
     def development(command):
@@ -165,11 +172,13 @@ def test_automatic_protocol_keeps_reserved_inputs_out_of_child_fits(tmp_path, mo
     monkeypatch.setattr(fc, 'read_recording', lambda *a, **kw: (pairs, {}, None, 'cam', 'scan'))
     monkeypatch.setattr(fc, 'boundary_points', lambda pair: pair['points'])
     monkeypatch.setattr(edges, 'boundary_points', lambda pair: pair['points'])
-    code = cli.main([str(args.recording), 'cam', '--auto', '--final-plan', str(args.final_plan),
+    code = cli.main([str(args.recording), 'cam', '--auto', '--line-boundaries',
+                     '--fixed-line-sampling', '--final-plan', str(args.final_plan),
                      '--out', str(out)])
     report = json.loads((out/'multistart.json').read_text())
     assert report["identical_depth_evidence"] is same_evidence
-    if not same_evidence:
+    assert report["identical_line_selections"] is same_lines
+    if not same_evidence or not same_lines:
         assert code == 2 and not report["accepted"]
         assert not (out / "final").exists()
         return

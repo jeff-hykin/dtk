@@ -1,4 +1,6 @@
 """Joint straight-line and LiDAR boundary refinement for square-pixel cameras."""
+from hashlib import sha256
+
 import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates
@@ -53,16 +55,31 @@ def line_errors(q, k, d, model):
     return np.where(usable, rms, np.maximum(rms, 10.)), usable
 
 
-def refine(pairs, K, D, T, model, max_nfev=40, *, common_domain=False):
+def select_boundaries(pts, shape, sampling):
+    """Select native-frame returns and weights before applying the fitted mount."""
+    uv, mask = project_visible(pts, shape, sampling)
+    if mask.sum() < 20:
+        return None
+    scale = min(shape[:2])/1080
+    _, ids, counts = np.unique(np.floor(uv[mask]/(128*scale)), axis=0,
+                               return_inverse=True, return_counts=True)
+    w = np.minimum(1., 6./counts[ids])
+    return pts[mask], np.sqrt(w/w.sum())
+
+
+def refine(pairs, K, D, T, model, max_nfev=40, *, common_domain=False, sampling=None):
     shape = pairs[0]['image'].shape[:2]
     if common_domain and model == "equidistant":
         geometry = RefinementGeometry(K, D, T, shape)
     else:
         geometry = Geometry(K, D, T, shape, common_domain=common_domain)
-    seed = dict(K=K, D=D, T_camera_lidar=T, distortion_model=model)
+    reference = sampling if sampling is not None else dict(
+        K=K, D=D, T_camera_lidar=T, distortion_model=model)
+    evidence = sha256()
+    returns = 0
     contours, blocks = [], []
     scale = min(shape)/1080
-    for pair in pairs:
+    for index, pair in enumerate(pairs):
         image = pair['image']
         if image.shape[:2] != shape:
             raise ValueError("Image dimensions changed during line refinement")
@@ -71,16 +88,19 @@ def refine(pairs, K, D, T, model, max_nfev=40, *, common_domain=False):
         pts = boundary_points(pair)
         if len(pts) < 20:
             continue
-        uv, mask = project_visible(pts, shape, seed)
-        if mask.sum() < 20:
+        selected = select_boundaries(pts, shape, reference)
+        if selected is None:
             continue
-        _, ids, counts = np.unique(np.floor(uv[mask]/(128*scale)), axis=0,
-                                   return_inverse=True, return_counts=True)
-        w = np.minimum(1., 6./counts[ids])
-        blocks.append((transformed(pts[mask], T), distance_field(image), np.sqrt(w/w.sum())))
+        points, weights = selected
+        evidence.update(np.array([index, len(points)], dtype="<i8").tobytes())
+        evidence.update(points.tobytes())
+        evidence.update(weights.tobytes())
+        returns += len(points)
+        blocks.append((transformed(points, T), distance_field(image), weights))
     if len(blocks) < 4 or len(contours) < 20:
         raise ValueError("Need four LiDAR boundary frames and 20 long contours. Include straight architectural edges")
     q = np.asarray(contours)
+    evidence.update(q.tobytes())
 
     def residual(x):
         k, d, _ = geometry.unpack(x)
@@ -113,5 +133,7 @@ def refine(pairs, K, D, T, model, max_nfev=40, *, common_domain=False):
     if np.any(np.minimum(x-geometry.lower, geometry.upper-x) < .01*(geometry.upper-geometry.lower)):
         warnings.append("Line and LiDAR refinement reached a search bound")
     return k, d, dict(common_domain=common_domain, lines=len(q), boundary_frames=len(blocks), stages=stages,
+                      fixed_sampling=sampling is not None, boundary_returns=returns,
+                      selection_sha256=evidence.hexdigest(),
                       median_line_error_px=float(np.median(err)), valid_fraction=float(valid.mean()),
                       warnings=warnings)

@@ -161,6 +161,8 @@ def parser():
     p.add_argument("--native-depth", action="store_true", help="Experimental pinhole fit using native-image depth predictions")
     p.add_argument("--line-boundaries", action="store_true",
                    help="Experimental joint straight-line and LiDAR refinement assuming square pixels")
+    p.add_argument("--fixed-line-sampling", action="store_true",
+                   help="Select training boundaries and spatial weights with the shared depth sampling lens")
     p.add_argument("--boundary-contrast", action="store_true",
                    help="Experimental multiscale focal and center refinement with local shifted controls")
     p.add_argument("--boundary-refinement", action="store_true", help="Experimentally refine focal lengths and principal point using training-frame LiDAR boundaries")
@@ -253,6 +255,10 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.final_plan and not args.auto:
         p.error("--final-plan requires --auto")
+    if args.fixed_line_sampling and (not args.line_boundaries or not (
+            args.auto or args.rectify_fov is not None or args.native_sampling_fov is not None
+            or (args.fovs and args.native_depth))):
+        p.error("--fixed-line-sampling requires --line-boundaries and a shared sampling lens, e.g. --auto")
     if args.line_boundaries and (args.boundary_contrast or args.boundary_refinement or args.radial_only
                                  or args.iterations != 1 or not (args.auto or args.comparison_window)):
         p.error("--line-boundaries needs one iteration, no other boundary or radial-only mode and --auto or --comparison-window")
@@ -360,6 +366,8 @@ def main(argv=None):
                 result = json.loads(result_path.read_text())
                 runs[-1]["fit_failures"] = fit_failures(result)
                 runs[-1]["evidence_sha256"] = result["iterations"][0].get("evidence_sha256")
+                if args.fixed_line_sampling:
+                    runs[-1]["line_selections"] = result["iterations"][0].get("line_selections")
                 if result["status"] == "candidate" and code == 0:
                     candidates.append(str(result_path))
         from calibration.stability import compare
@@ -375,6 +383,14 @@ def main(argv=None):
             report["reason"] = "Starts failed projection stability or common support checks"
         available = [run["result"] for run in runs if Path(run["result"]).is_file()]
         report["all_seed_stability"] = compare(available) if len(available) >= 2 else None
+        if args.fixed_line_sampling:
+            selections = [run.get("line_selections") for run in runs]
+            expected = 3 if args.auto or args.depth_convergence else 1
+            identical = all(s and len(s) == expected and all(s) and s == selections[0]
+                            for s in selections)
+            report["identical_line_selections"] = identical
+            if not identical and report["status"] == "unvalidated":
+                report.update(status="rejected", reason="Shared line and boundary selections differ across starts")
         if args.auto:
             evidence = [run.get("evidence_sha256") for run in runs]
             report["identical_depth_evidence"] = all(evidence) and len(set(evidence)) == 1
@@ -545,6 +561,11 @@ def main(argv=None):
             obs = native_observations(pairs, sample_K, D, T, infer, args.points_per_tile)
         else:
             obs = observations(pairs, rect_K, rect_D, T, model, infer, folder, args.tile_size, args.points_per_tile, spatial_sampling=args.spatial_sampling)
+        line_sampling = None
+        if args.fixed_line_sampling:
+            line_sampling = dict(K=sample_K if args.native_depth else rect_K,
+                                 D=D if args.native_depth else rect_D,
+                                 T_camera_lidar=T, distortion_model=model)
         evidence_sha256 = evidence_digest(pairs, obs)
         if baseline_held is None:
             baseline_held = [o for o in obs if o.frame % 4 == 3]
@@ -586,7 +607,8 @@ def main(argv=None):
             if args.line_boundaries:
                 from calibration.line_boundaries import refine as refine_lines
                 k, d, evidence = refine_lines([pairs[i] for i in frames], k, d, transform, model,
-                                               args.max_nfev, common_domain=args.common_domain)
+                                               args.max_nfev, common_domain=args.common_domain,
+                                               sampling=line_sampling)
                 diagnostics["line_boundaries"] = evidence
                 if evidence["warnings"]:
                     diagnostics["warnings"].extend(evidence["warnings"])
@@ -620,6 +642,7 @@ def main(argv=None):
 
         prefix_paths = []
         prefix_counts = []
+        line_selections = []
         if args.depth_convergence:
             from calibration.stability import compare
             for limit in (len(pairs)//3, 2*len(pairs)//3):
@@ -631,7 +654,11 @@ def main(argv=None):
                     frames=limit, start_timestamp=pairs[0]["ts"], diagnostics=diagnostics), indent=2))
                 prefix_paths.append(path)
                 prefix_counts.append(diagnostics["training_frames"])
+                if args.fixed_line_sampling:
+                    line_selections.append(diagnostics["line_boundaries"]["selection_sha256"])
         K, D, T, report = fit_candidate(obs, len(pairs))
+        if args.fixed_line_sampling:
+            report["line_selections"] = line_selections + [report["line_boundaries"]["selection_sha256"]]
         if args.depth_convergence:
             path = folder / "prefix_full.json"
             path.write_text(json.dumps(dict(camera=camera, width=w, height=h, distortion_model=model,
