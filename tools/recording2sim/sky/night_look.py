@@ -123,8 +123,8 @@ if __name__ == "__main__":
     parser.add_argument("--base", type=Path, help="the look layer to edit (default: the live one); everything but the "
                         "night lighting knobs, the lamps, the glowing heads and the sky override is kept")
     parser.add_argument("--color", type=float, nargs=3, default=[1.0, 0.93, 0.82], help="the lamps' light (white LED)")
-    parser.add_argument("--lamp", type=float, nargs=3, default=[250.0, 70.0, 0.4], metavar=("INTENSITY", "CONE", "SOFTNESS"),
-                        help="each street lamp: intensity (a normalized DiskLight's, before the camera's exposure), "
+    parser.add_argument("--lamp", type=float, nargs=3, default=[785.0, 70.0, 0.4], metavar=("INTENSITY", "CONE", "SOFTNESS"),
+                        help="each street lamp: intensity (a normalized DiskLight's in Cycles' units, as usdcam 3cc1035+ reads it, before the camera's exposure), "
                              "cone half-angle (deg) and its soft share (a cobra head's wide throw)")
     parser.add_argument("--lamp-drop", type=float, default=0.15, help="the light sits this far below the head point, under its housing")
     parser.add_argument("--head", type=float, default=12.0, help="the lamp head's glow (emission); 0: none")
