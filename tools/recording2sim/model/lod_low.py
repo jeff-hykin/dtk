@@ -59,7 +59,8 @@ LOWS = {
     "hydrant": {"low": "hydrant_lod_low", **poly_pizza("DKkMQbEklp", "https://static.poly.pizza/0e892859-5ccd-4f9a-aa56-c7a9adb6f3de.glb", "Fire Hydrant", "CC0-1.0", "Quaternius"), "body": ["Atlas_042"]},
     "litter_can_sf": {"low": "litter_can_sf_lod_low", **quaternius("house_interior_pack/Trashcan_Large.glb", "https://quaternius.com/packs/houseinterior.html", "Trashcan_Large"), "body": ["LightMetal"]},
     "traffic_signal_head": {"low": "traffic_signal_head_lod_low", **poly_pizza("6gOuXOKCD7b", "https://static.poly.pizza/d8ab77f5-8337-4225-9f8e-b6435dcbbc75.glb", "Traffic light", "CC-BY-3.0", "Poly by Google"), "front": [0, -1]},
-    "street_lamp": {"low": "street_lamp_lod_low", **poly_pizza("0lxF8Dl1jU", "https://static.poly.pizza/451a3b57-b957-4184-9c67-4a11587299b5.glb", "Street Light", "CC0-1.0", "Quaternius"), "front": [0, -1], "body": ["Atlas_053"]},
+    # straight shaft, rising arm, cobra head like the high (Quaternius' was a shepherd's crook); the model pole is cut from
+    "street_lamp": {"low": "street_lamp_lod_low", **objaverse("17e2bc2ec7de42d08d98e3a6c886a8b2", "000-065", "Street lamp (low poly)", "CC-BY-4.0", "pinokio21"), "front": [-1, 0], "body": ["01_-_Default"]},
     "trash_can_square": {"low": "trash_can_square_lod_low", **poly_pizza("i7HDuYDLkx", "https://static.poly.pizza/2e578103-ce2b-4b31-af0b-af507a52ebc2.glb", "Trashcan Small", "CC0-1.0", "Quaternius"), "body": ["LightMetal"]},
     "bollard": {"low": "bollard_lod_low", **poly_pizza("JSQJ07PFj2", "https://static.poly.pizza/e9ce4d5e-4110-43a6-93ca-9a72ee631b72.glb", "Bollard", "CC-BY-3.0", "J-Toastie"), "body": ["bollard_1", "bollard_3"]},
     "car_box_truck": {"low": "car_box_truck_lod_low", **poly_pizza("41Rsh7ds1om", "https://static.poly.pizza/ea3c177a-296d-438b-bcca-26bfdad66046.glb", "Truck", "CC-BY-3.0", "Poly by Google"), "front": [0, -1], "body": ["Cube_3"]},

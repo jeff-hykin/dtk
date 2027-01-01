@@ -1,13 +1,14 @@
 """A library model's USD, next to its model.glb in the asset cache: model_high.usda (the model as it ships: Z up,
 meters, front +X as model.glb, its materials as UsdPreviewSurface, its textures in textures/) and model.usda, whose
-root prim has a "lod" variant set: high = model_high.usda; medium and low = the hand-picked, more generic models
-meta.json "lod" names (e.g. {"medium": "car_lod_medium_sedan", "low": "car_lod_low"}: their own model_high.usda,
-fitted to this model's size), default medium where there is one. Plus a "collider" prim (the convex hull, purpose
+root prim has a "lod" variant set: high = model_high.usda; medium and low = lod_<level>.usda (lod_match.py): the
+hand-picked, more generic models meta.json "lod" names (e.g. {"medium": "car_lod_medium_sedan", "low": "car_lod_low"}:
+their own model_high.usda, fitted to this model's size), each face in the material of this model's high surface a
+camera sees there, so the model keeps its colors when a renderer switches level; default medium where there is one. Plus a "collider" prim (the convex hull, purpose
 guide). The body paint materials (meta.json "recolor") read their color from the primvar body_color where it is set
 (a placed car sets it on its reference), else keep their own; each named part (meta.json "parts", material -> the
 decision field that colors it, e.g. {"Black": "lid_rgb"}, {"cap": "cap_rgb"}) likewise from primvar <part>_color
 (lid_color, cap_color: the field with _rgb made _color). Every level (each lod asset's own model_high.usda) reads the
-same primvars, so one shared model is recolored per placed copy at every level. Run once per asset (the lod assets first); the scene
+same primvars (lod_<level>.usda copies the high's materials, readers and all), so one shared model is recolored per placed copy at every level. Run once per asset (the lod assets first); the scene
 references model.usda.
 
 model_high.usda comes from `dtk scene_toolkit mesh-to-usd` (the one converter: glTF taken as +Y up, written +Z up
@@ -31,6 +32,7 @@ from PIL import Image
 from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdShade, Vt
 
 import bark  # noqa: E402
+import lod_match  # noqa: E402
 from library import ANISOTROPY, STANDS_ON_BASE, base_center  # noqa: E402
 
 
@@ -274,12 +276,32 @@ def dielectric_paint(path: Path, primvars: dict) -> int:
     return changed
 
 
+def fit_of(meta: dict, folder: Path, points: np.ndarray, other_points: np.ndarray) -> np.ndarray:
+    """The 4x4 (row vectors) fitting a generic level to this model as library.py fits a model (ANISOTROPY; a tree by height, on its trunk)."""
+    size = points.max(0) - points.min(0)
+    other_size = other_points.max(0) - other_points.min(0)
+    wanted = size / other_size
+    kind = meta.get("kind") or folder.name.rstrip("_0123456789")
+    ref = wanted[2] if kind in STANDS_ON_BASE else float(np.exp(np.log(wanted).mean()))
+    scale = np.clip(wanted, ref / np.sqrt(ANISOTROPY), ref * np.sqrt(ANISOTROPY))
+    move = np.zeros(3)
+    if kind in STANDS_ON_BASE:
+        # a tree's levels share its trunk, not its bounding box (each crown leans its own way)
+        move[:2] = base_center(points)[:2] - base_center(other_points)[:2] * scale[:2]
+    elif meta.get("mounted"):
+        # a mounted model (signal heads hung on another pole) is not on the ground: its levels share its box
+        mid = lambda p: np.r_[(p.min(0)[:2] + p.max(0)[:2]) / 2, p.min(0)[2]]
+        move = mid(points) - mid(other_points) * scale
+    M = np.diag([*scale, 1.0])
+    M[3, :3] = move
+    return M
+
+
 def build(folder: Path, lod_only: bool = False) -> None:
     meta = json.loads((folder / "meta.json").read_text())
     if not lod_only:
         convert(folder / "model.glb", folder / "model_high.usda")
     points = points_of(folder / "model_high.usda")
-    size = list(points.max(0) - points.min(0))
     hull_mesh = trimesh.PointCloud(points).convex_hull
     collider = (hull_mesh.vertices.tolist(), hull_mesh.faces.tolist())
     if not lod_only:
@@ -309,26 +331,18 @@ def build(folder: Path, lod_only: bool = False) -> None:
             if other is None:
                 root.GetReferences().AddReference("./model_high.usda")
                 continue
-            # the generic model, stretched to this one's size (both have their origin at the footprint's center on
-            # the ground, front +X)
-            other_points = points_of(folder.parent / other / "model_high.usda")
-            other_size = other_points.max(0) - other_points.min(0)
-            fit = UsdGeom.Xform.Define(stage, f"/model/{lod}")
-            # fitted as the scene fits a model (library.py ANISOTROPY): within 15% of uniform, never squashed to the
-            # other's box; a tree by its height, else all three sides
-            wanted = np.array([size[a] / other_size[a] for a in range(3)])
-            is_tree = (meta.get("kind") or folder.name.rstrip("_0123456789")) in STANDS_ON_BASE
-            ref = wanted[2] if is_tree else float(np.exp(np.log(wanted).mean()))
-            scale = np.clip(wanted, ref / np.sqrt(ANISOTROPY), ref * np.sqrt(ANISOTROPY))
-            if (meta.get("kind") or folder.name.rstrip("_0123456789")) in STANDS_ON_BASE:
-                # a tree's levels share its trunk, not its bounding box (each crown leans its own way)
-                fit.AddTranslateOp().Set(Gf.Vec3d(*(base_center(points)[:2] - base_center(other_points)[:2] * scale[:2]), 0.0))
-            elif meta.get("mounted"):
-                # a mounted model (signal heads hung on another pole) is not on the ground: its levels share its box
-                mid = lambda p: np.r_[(p.min(0)[:2] + p.max(0)[:2]) / 2, p.min(0)[2]]
-                fit.AddTranslateOp().Set(Gf.Vec3d(*(mid(points) - mid(other_points) * scale)))
-            fit.AddScaleOp().Set(Gf.Vec3f(*scale))
-            fit.GetPrim().GetReferences().AddReference(f"../{other}/model_high.usda")
+            other_high = folder.parent / other / "model_high.usda"
+            fit = fit_of(meta, folder, points, points_of(other_high))
+            level = UsdGeom.Xform.Define(stage, f"/model/{lod}")
+            if other == folder.name:
+                # its own model at this level too (a pole variant): as it is
+                level.AddTransformOp().Set(Gf.Matrix4d(fit.tolist()))
+                level.GetPrim().GetReferences().AddReference(f"../{other}/model_high.usda")
+                continue
+            # the generic model fitted here in this model's own materials (lod_match.py): colors stay when the level switches
+            name, counts = lod_match.write(folder, lod, folder / "model_high.usda", other_high, fit)
+            level.GetPrim().GetReferences().AddReference(f"./{name}")
+            print(f"{folder.name}: {lod} = {other} in its own materials ({counts['faces']} faces, {counts['materials']} materials, {counts['seen_through']} seen through glass)")
     variants.SetVariantSelection("medium" if "medium" in levels else "high")
     points, faces = collider
     hull = UsdGeom.Mesh.Define(stage, "/model/collider")
