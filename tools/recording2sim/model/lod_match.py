@@ -18,6 +18,10 @@ level; model.usda's medium/low variants reference it. The generic models themsel
   (lod_textures/) so the reader still scales it, and the meshes get st.
   Primvar readers (body_color, <part>_color, head_light, tail_light) stay, so a placed copy's colors and lamps reach
   every level.
+- write_decimated (meta.json "lod_decimate", for a model no generic level resembles): the level is the high itself, all
+  meshes wearing one material welded and cut to `ratio` of their triangles by quadric edge collapse (open3d), open edges
+  held 1/ratio times harder so parts do not crack apart; a part that would keep under 4 triangles stays whole. On a
+  non-manifold high (shells sharing edges) open3d stops short and keeps the shape: the printed count shows it.
 """
 
 import hashlib
@@ -433,6 +437,89 @@ def _flatten_material(stage: Usd.Stage, material: UsdShade.Material, folder: Pat
     return st_name
 
 
+def _copy_material(flat: Sdf.Layer, stage: Usd.Stage, src: UsdShade.Material, folder: Path) -> tuple[UsdShade.Material, str | None]:
+    """The high's material copied into /model/Looks, its textures made constants; the copy and its st primvar name."""
+    dst = Sdf.Path(f"/model/Looks/{src.GetPrim().GetName()}")
+    Sdf.CopySpec(flat, src.GetPath(), stage.GetRootLayer(), dst)
+    m = UsdShade.Material(stage.GetPrimAtPath(dst))
+    _retarget(stage.GetPrimAtPath(dst), src.GetPath(), dst)
+    return m, _flatten_material(stage, m, folder)
+
+
+def _new_level(folder: Path, level: str, doc: str) -> tuple[Usd.Stage, str]:
+    name = f"lod_{level}.usda"
+    (folder / name).unlink(missing_ok=True)
+    stage = Usd.Stage.CreateNew(str(folder / name))
+    stage.SetMetadata("upAxis", "Z")
+    stage.SetMetadata("metersPerUnit", 1.0)
+    root = UsdGeom.Xform.Define(stage, "/model").GetPrim()
+    stage.SetDefaultPrim(root)
+    root.SetMetadata("kind", "component")
+    root.SetDocumentation(doc)
+    UsdGeom.Scope.Define(stage, "/model/Looks")
+    return stage, name
+
+
+def write_decimated(folder: Path, level: str, high_path: Path, ratio: float) -> tuple[str, dict]:
+    """folder/lod_<level>.usda: the high, each material's triangles quadric-decimated to `ratio` (see the module doc)."""
+    import open3d as o3d
+
+    high_stage = Usd.Stage.Open(str(high_path))
+    flat = high_stage.Flatten()
+    groups: dict = {}
+    for hm in meshes_of(high_stage):
+        per_tri = [hm["materials"][f] for f in hm["owner"]]
+        two_sided = bool(UsdGeom.Mesh(hm["prim"]).GetDoubleSidedAttr().Get())
+        for mat in {str(m.GetPath()) if m else "": m for m in per_tri}.items():
+            key, m = mat
+            sel = np.array([i for i, x in enumerate(per_tri) if (str(x.GetPath()) if x else "") == key])
+            g = groups.setdefault(key, {"material": m, "points": [], "tris": [], "n": 0, "two_sided": False})
+            g["points"].append(hm["points"])
+            g["tris"].append(hm["tri"][sel] + g["n"])
+            g["n"] += len(hm["points"])
+            g["two_sided"] |= two_sided
+    stage, name = _new_level(folder, level, f"{folder.name}'s high model decimated to {ratio:g} of its triangles (lod_match.py write_decimated)")
+    written, faces, tris_in = 0, 0, 0
+    for k, (key, g) in enumerate(sorted(groups.items())):
+        mesh_in = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(np.vstack(g["points"])), o3d.utility.Vector3iVector(np.vstack(g["tris"]).astype(np.int32)))
+        mesh_in.remove_duplicated_vertices()
+        mesh_in.remove_degenerate_triangles()
+        mesh_in.remove_unreferenced_vertices()
+        n_in = len(mesh_in.triangles)
+        tris_in += n_in
+        if not n_in:
+            continue
+        target = int(np.ceil(n_in * ratio))
+        # fewer than a tetrahedron's 4 faces is no shape: such a part stays whole; open edges held 1/ratio times harder (no cracks between parts)
+        out = mesh_in.simplify_quadric_decimation(target, boundary_weight=1 / ratio) if target >= 4 else mesh_in
+        out.remove_degenerate_triangles()
+        out.remove_unreferenced_vertices()
+        out.compute_vertex_normals()
+        tri = np.asarray(out.triangles)
+        if not len(tri):
+            continue
+        mat, st_name = _copy_material(flat, stage, g["material"], folder) if g["material"] else (None, None)
+        pts = np.asarray(out.vertices, np.float32)
+        mesh = UsdGeom.Mesh.Define(stage, f"/model/d{k}_{mat.GetPrim().GetName() if mat else 'none'}")
+        mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(pts))
+        mesh.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(tri)))
+        mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(tri.reshape(-1).tolist()))
+        mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+        mesh.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(np.asarray(out.vertex_normals, np.float32)))
+        mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+        if g["two_sided"]:
+            mesh.CreateDoubleSidedAttr(True)
+        if st_name:
+            UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(st_name, Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex).Set(Vt.Vec2fArray.FromNumpy(pts[:, :2]))
+        if mat:
+            UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+        written += 1
+        faces += len(tri)
+    _check_paths(stage.GetRootLayer(), folder)
+    stage.GetRootLayer().Save()
+    return name, {"meshes": written, "faces": faces, "from_faces": tris_in, "materials": written}
+
+
 def write(folder: Path, level: str, high_path: Path, other_path: Path, fit: np.ndarray) -> tuple[str, dict]:
     """Write folder/lod_<level>.usda (the generic model fitted by fit, in the high's materials); its name and counts."""
     high_stage = Usd.Stage.Open(str(high_path))
@@ -462,11 +549,7 @@ def write(folder: Path, level: str, high_path: Path, other_path: Path, fit: np.n
             if src is None:
                 made[key] = None
                 return None
-            dst = Sdf.Path(f"/model/Looks/{src.GetPrim().GetName()}")
-            Sdf.CopySpec(flat, src.GetPath(), stage.GetRootLayer(), dst)
-            m = UsdShade.Material(stage.GetPrimAtPath(dst))
-            _retarget(stage.GetPrimAtPath(dst), src.GetPath(), dst)
-            st_of[key] = _flatten_material(stage, m, folder)
+            m, st_of[key] = _copy_material(flat, stage, src, folder)
         else:
             glass, behind = materials[key[1]], materials.get(key[2])
             alpha = see_through(glass) or 0.25

@@ -2,13 +2,15 @@
 (and by render_viewframes.py --lod), authoring overrides into looks_<level>.usda, the scene's strongest sublayer (the
 referenced model files stay untouched; swapping the sublayer swaps the level).
 
-- Every prim with a `lod` variant set (ground, facades, library models) gets the level selected.
+- Every prim with a `lod` variant set (ground, facades, library models) gets the level selected, and what follows is
+  done to the meshes of each of its other levels too (a renderer switching a car to a coarser level shows the same look).
 - Instanced library models are made non-instanced in the scene (an instance's inside cannot be overridden).
 - low: every material bound to a visible mesh loses its textures: each connected input of its UsdPreviewSurface is
   replaced by a constant (diffuseColor = the texture's average color, times its scale), so the scene is flat colors
   everywhere.
 - medium/high: every visible mesh whose material is flat (or that has none: code-built objects, displayColor only)
-  gets a generic PBR material from materials.py, tinted to its color, chosen by the mesh's and material's names and
+  gets a generic PBR material from materials.py, tinted to its color (primvars:looks_tint on the mesh, and the
+  material's reader fallback: a renderer that ignores a reader's fallback, as Blender does, still gets it), chosen by the mesh's and material's names and
   the object's build kind (pillar = concrete, pole = painted metal, bench = wood, crown = foliage, tire = rubber...).
   Its st are made in metres (a box projection by face normal, faceVarying; MuJoCo reads only primvars:st), so the
   texture is at real scale. Authored materials marked dimos:preserveMaterial also keep their finish. Glass, chrome and lights (opacity < 1, metallic >= 0.5, emissive, or named so: look_check.is_glass_or_light) keep
@@ -33,6 +35,8 @@ from look_check import is_glass_or_light, material_info, visible_meshes  # noqa:
 from materials import material, shared_maps, srgb_to_linear, tint_target  # noqa: E402
 
 # by name: first keyword hit in the mesh's or material's name wins
+# a level, then the levels nearest it: what a model without that level shows instead
+NEAREST = {"low": ["low", "medium", "high"], "medium": ["medium", "high", "low"], "high": ["high", "medium", "low"]}
 NAME_KINDS = [
     (("tire", "tyre", "rubber", "pneu", "wheel_rubber"), "rubber"),
     (("leaf", "leaves", "foliage", "crown", "canopy", "bush", "plant", "hedge", "grass", "shrub"), "foliage"),
@@ -236,7 +240,8 @@ def define_material(stage, looks_path: str, kind: str, rgb, out_dir: Path, made:
     """One material per (kind, color): the kind's shared texture set (materials.shared_maps, cloned once into
     out_dir/shared_maps/, the looks layer's folder, and named relative: a served scene names no file outside its
     folder) with the color as a tint through the color texture's scale, as materials.tinted_material writes it; the
-    tint reads primvars:looks_tint (no mesh sets it, so its fallback, this color, is used)."""
+    tint reads primvars:looks_tint (apply sets it on each mesh it binds this to; its fallback is this color too).
+    Returns the material and its tint (linear)."""
     gain = tuple(float(g) for g in (gain if np.ndim(gain) else (gain,) * 3))
     key = (kind, tuple(int(x) // 8 for x in rgb)) + ((gain,) if gain != (1.0, 1.0, 1.0) else ())
     if key in made:
@@ -283,8 +288,8 @@ def define_material(stage, looks_path: str, kind: str, rgb, out_dir: Path, made:
         surf.CreateInput(target_in, ttype).ConnectToSource(tex.CreateOutput(out_name, out_type))
     surf.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
     mat.CreateSurfaceOutput().ConnectToSource(surf.CreateOutput("surface", Sdf.ValueTypeNames.Token))
-    made[key] = mat
-    return mat
+    made[key] = (mat, tint)
+    return made[key]
 
 
 def apply(scene: Path, level: str, builds: dict, looks_file: Path | None = None, st_layer=None, gains: dict | None = None) -> dict:
@@ -304,31 +309,45 @@ def apply(scene: Path, level: str, builds: dict, looks_file: Path | None = None,
     stage = Usd.Stage.Open(root_layer)
     stage.SetEditTarget(Usd.EditTarget(looks_layer))
     root = stage.GetDefaultPrim()
-    # instances: an instance's inside cannot be overridden, so the scene un-instances them (nested ones too)
-    uninstanced = 0
-    while True:
-        found = [p for p in stage.Traverse() if p.IsInstance()]
-        if not found:
-            break
-        for p in found:
-            p.SetInstanceable(False)
-        uninstanced += len(found)
+
+    def select(wanted: str) -> int:
+        """Every lod variant set at `wanted` (else its nearest level), nested ones too (a level's own inner set)."""
+        picked, changed = 0, True
+        while changed:
+            changed, picked = False, 0
+            for p in stage.Traverse():
+                vs = p.GetVariantSets()
+                if "lod" in vs.GetNames():
+                    options = vs.GetVariantSet("lod").GetVariantNames()
+                    pick = next((o for o in NEAREST[wanted] if o in options), None)
+                    if pick:
+                        picked += 1
+                        if vs.GetVariantSet("lod").GetVariantSelection() != pick:
+                            vs.GetVariantSet("lod").SetVariantSelection(pick)
+                            changed = True
+        return picked
+
+    def uninstance() -> int:
+        # an instance's inside cannot be overridden, so the scene un-instances them (nested ones too)
+        count = 0
+        while True:
+            found = [p for p in stage.Traverse() if p.IsInstance()]
+            if not found:
+                return count
+            for p in found:
+                p.SetInstanceable(False)
+            count += len(found)
+
+    uninstanced = uninstance()
     # the one level everywhere
-    selected = 0
-    for p in stage.Traverse():
-        vs = p.GetVariantSets()
-        if "lod" in vs.GetNames():
-            options = vs.GetVariantSet("lod").GetVariantNames()
-            pick = level if level in options else next((o for o in {"low": ["low", "medium", "high"], "medium": ["medium", "high", "low"], "high": ["high", "medium", "low"]}[level] if o in options), None)
-            if pick:
-                vs.GetVariantSet("lod").SetVariantSelection(pick)
-                selected += 1
+    selected = select(level)
     stats = {"level": level, "uninstanced": uninstanced, "lod_selected": selected, "flattened": 0, "given_material": 0, "kept": 0}
     made, done = {}, set()
     looks_path = f"{root.GetPath()}/Looks_{level}"
     stage.OverridePrim(looks_path)
     anchors, st_done, inherited = {}, set(), set()
-    for prim in list(visible_meshes(stage)):
+
+    def look(prim: Usd.Prim) -> None:
         subsets = [s.GetPrim() for s in UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Imageable(prim))]
         targets = subsets or [prim]
         mats = []
@@ -344,16 +363,18 @@ def apply(scene: Path, level: str, builds: dict, looks_file: Path | None = None,
                     done.add(str(m.GetPath()))
                     if flatten_material(m):
                         stats["flattened"] += 1
-            continue
+            return
         any_textured = any(i["textured"] for i in infos)
         st_set = False
+        tints = {}
         for t, m, info in zip(targets, mats, infos):
             if info.get("preserve", False) or info["textured"] or info["opacity"] < 1 or info["metallic"] >= 0.5 or info["emissive"] or is_glass_or_light(prim, m):
                 continue
             kind = pick_kind(prim, m, builds)
             build = next((builds[part] for part in str(prim.GetPath()).split("/") if part in builds), None)
-            new = define_material(stage, looks_path, kind, flat_color(prim, m), looks_file.parent, made, (gains or {}).get(build, 1.0))
+            new, tint = define_material(stage, looks_path, kind, flat_color(prim, m), looks_file.parent, made, (gains or {}).get(build, 1.0))
             UsdShade.MaterialBindingAPI.Apply(t).Bind(new)
+            tints[t.GetPath()] = tint
             stats["given_material"] += 1
             if not any_textured and not st_set:
                 st_set = True
@@ -402,6 +423,36 @@ def apply(scene: Path, level: str, builds: dict, looks_file: Path | None = None,
                     inherited.add(str(place.GetPath()))
                     place.GetInherits().AddInherit(cls)
                     stats["st_shared"] = stats.get("st_shared", 0) + 1
+        if tints:
+            # the tint on the mesh too (constant, or per face where subsets differ), so it does not hang on the fallback
+            values = list(tints.values())
+            if len(set(map(tuple, values))) == 1:
+                pv = UsdGeom.PrimvarsAPI(prim).CreatePrimvar("looks_tint", Sdf.ValueTypeNames.Color3f, UsdGeom.Tokens.constant)
+                pv.Set(values[0])
+            else:
+                per_face = [values[0]] * len(UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get() or [])
+                for path, tint in tints.items():
+                    for i in UsdGeom.Subset(stage.GetPrimAtPath(path)).GetIndicesAttr().Get() or []:
+                        per_face[i] = tint
+                pv = UsdGeom.PrimvarsAPI(prim).CreatePrimvar("looks_tint", Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.uniform)
+                pv.Set(Vt.Vec3fArray(per_face))
+            stats["tinted"] = stats.get("tinted", 0) + 1
+
+    # then each other level's meshes the same way, selected in the session layer only (the looks layer keeps `level`)
+    looked = set()
+    for at in NEAREST[level]:
+        if at != level:
+            stage.SetEditTarget(Usd.EditTarget(stage.GetSessionLayer()))
+            select(at)
+            stage.SetEditTarget(Usd.EditTarget(looks_layer))
+            stats["uninstanced"] += uninstance()
+        fresh = [p for p in visible_meshes(stage) if p.GetPath() not in looked]
+        looked.update(p.GetPath() for p in fresh)
+        if at != level:
+            stats[f"{at}_meshes"] = len(fresh)
+        for prim in fresh:
+            look(prim)
+    stage.GetSessionLayer().Clear()
     looks_layer.Save()
     stats["materials_made"] = len(made)
     return stats

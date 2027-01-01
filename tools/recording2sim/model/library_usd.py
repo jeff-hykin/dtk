@@ -3,7 +3,9 @@ meters, front +X as model.glb, its materials as UsdPreviewSurface, its textures 
 root prim has a "lod" variant set: high = model_high.usda; medium and low = lod_<level>.usda (lod_match.py): the
 hand-picked, more generic models meta.json "lod" names (e.g. {"medium": "car_lod_medium_sedan", "low": "car_lod_low"}:
 their own model_high.usda, fitted to this model's size), each face in the material of this model's high surface a
-camera sees there, so the model keeps its colors when a renderer switches level; default medium where there is one. Plus a "collider" prim (the convex hull, purpose
+camera sees there, so the model keeps its colors when a renderer switches level; default medium where there is one. A model no
+generic level resembles names its levels in meta.json "lod_decimate" instead ({"medium": 0.1, "low": 0.02}: that
+share of its own triangles, lod_match.write_decimated), in its own materials the same way. Plus a "collider" prim (the convex hull, purpose
 guide). The body paint materials (meta.json "recolor") read their color from the primvar body_color where it is set
 (a placed car sets it on its reference), else keep their own; each named part (meta.json "parts", material -> the
 decision field that colors it, e.g. {"Black": "lid_rgb"}, {"cap": "cap_rgb"}) likewise from primvar <part>_color
@@ -323,11 +325,18 @@ def build(folder: Path, lod_only: bool = False) -> None:
     stage.SetDefaultPrim(root)
     root.SetMetadata("kind", "component")
     variants = root.GetVariantSets().AddVariantSet("lod")
-    levels = {"high": None, **meta.get("lod", {})}
+    # meta.json "lod_decimate" {level: share of triangles}: that level is this model decimated, not a generic model
+    decimate = meta.get("lod_decimate", {})
+    levels = {"high": None, **meta.get("lod", {}), **{lod: None for lod in decimate}}
     for lod, other in levels.items():
         variants.AddVariant(lod)
         variants.SetVariantSelection(lod)
         with variants.GetVariantEditContext():
+            if lod in decimate:
+                name, counts = lod_match.write_decimated(folder, lod, folder / "model_high.usda", float(decimate[lod]))
+                UsdGeom.Xform.Define(stage, f"/model/{lod}").GetPrim().GetReferences().AddReference(f"./{name}")
+                print(f"{folder.name}: {lod} = its high decimated ({counts['from_faces']} -> {counts['faces']} faces, {counts['materials']} materials)")
+                continue
             if other is None:
                 root.GetReferences().AddReference("./model_high.usda")
                 continue
