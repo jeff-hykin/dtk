@@ -228,6 +228,14 @@ export const tools = [
         withPackages: ["trimesh"],
     },
     {
+        name: "usd_skeleton_split",
+        kind: "python",
+        description:
+            "Split a USD scene into a dimos skeleton USD plus one shared meshes.usdc holding its heavy arrays, so it passes the skeleton check (needs a dimos checkout)",
+        entry: "tools/usd_skeleton_split.py",
+        needsDimosModule: "dimos/utils/usd_utils/skeleton.py",
+    },
+    {
         name: "mcap_edit",
         kind: "python",
         description: "Rename or delete topics and tf edges in an .mcap without copying it (needs uv)",
