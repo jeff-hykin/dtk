@@ -40,6 +40,7 @@ Everything after the tool name is handed to the tool untouched.
 | `heatmap` | Top-down render of a recording: the finished global_map by default (or a scan stream placed through tf), with the trajectory over it |
 | `to_video` | Turn an image or video stream in a .db or .mcap into an mp4 (h264/h265/av1 copied, not re-encoded) |
 | `markup_image` | Boxes, labeled boxes, captions, points, circles, arrows or any SVG over an image, in image pixels (SVG viewBox = 0 0 W H); `concat` / `grid` / `sheet` (JSON) make comparison sheets with caption bars, row titles, a title, and per-tile markup in each image's own pixels; `batch` runs many jobs in one process. Deno + resvg + Skia, no python; macOS, x86_64 Linux, aarch64 Linux (glibc ≥ 2.29; the Skia library is our own build, fetched on first use) |
+| `flythrough` | A USD stage flown along a camera path into an mp4: `dtk flythrough scene.usda path.jsonl` (usdcam) or `-r blender` (Cycles, AgX). The path is a .jsonl of `{"T_world_cam": 4x4}` (row-major, OpenCV axes) per line; without one, the last path flown for that stage is used again. usdcam, ffmpeg and Blender come from usdcam's flake at main's commit (nix), nothing from PATH; `--every 3` for Blender's ~3 s frames, `--look '{"tone_map":"agx"}'` to match Blender's tone |
 | `db_to_mcap` | Convert a memory2 `.db` into a ROS 2 `.mcap` (needs a dimos checkout and `uv`) |
 | `mcap_to_db` | Copy ROS 2 topics out of an `.mcap` into a memory2 `.db`, re-encoded as LCM |
 | `web_ctrl` | Web control panel and live viewer for a robot over zenoh |

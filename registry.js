@@ -148,6 +148,13 @@ export const tools = [
         permissions: [...denoRecordingPermissions, "--allow-run"],
     },
     {
+        name: "flythrough",
+        kind: "deno",
+        description: "Fly a camera path through a USD stage into an mp4, rendered by usdcam or Blender (the path is remembered per stage)",
+        entry: "tools/flythrough.js",
+        permissions: ["--allow-read", "--allow-write", "--allow-net", "--allow-env", "--allow-run"],
+    },
+    {
         name: "detect_flicker",
         kind: "deno",
         description: "Find flicker in a video: a patch that changes for a few frames and changes back",
