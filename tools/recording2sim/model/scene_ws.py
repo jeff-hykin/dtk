@@ -539,8 +539,9 @@ def library_install(src: Path, dst: Path) -> list[tuple[Path, Path]]:
                 name = Path(c).name
                 text = re.sub(rf"@(\.?/?[^@]*?){re.escape(name)}@", lambda m_: f"@{m_.group(1)}{name[:-1]}c@", text)
             tmp.write_text(text)
-        else:
-            subprocess.run(["cp", "-c", str(f), str(tmp)], check=True)
+        elif subprocess.run(["cp", "-c", str(f), str(tmp)], capture_output=True).returncode:
+            # a cp without -c (clone) first on PATH (GNU coreutils from nix): a plain copy
+            shutil.copy2(f, tmp)
         renames.append((tmp, d))
     if renames or new_synced != synced:
         dst.mkdir(parents=True, exist_ok=True)
@@ -555,7 +556,8 @@ def library_install(src: Path, dst: Path) -> list[tuple[Path, Path]]:
                 if not shared.exists() and (src.parent / "materials" / name).is_file():
                     shared.parent.mkdir(parents=True, exist_ok=True)
                     tmp = tmp_beside(shared)
-                    subprocess.run(["cp", "-c", str(src.parent / "materials" / name), str(tmp)], check=True)
+                    if subprocess.run(["cp", "-c", str(src.parent / "materials" / name), str(tmp)], capture_output=True).returncode:
+                        shutil.copy2(src.parent / "materials" / name, tmp)
                     os.replace(tmp, shared)
     # the model names only files in the scene (dst: live/library/<asset>), shared textures copied in; its own files
     # (textures beside it) land in the same commit
