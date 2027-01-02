@@ -103,6 +103,7 @@ def parse_args(argv=None):
     p.add_argument("--samples", type=int, default=16, help="Cycles samples for the occlusion bake")
     p.add_argument("--threads", type=int, default=4, help="CPU threads for the headless Blender bake")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--keep-textures", action="store_true", help="don't delete the textures the rewritten materials no longer read (other layers sharing the folder, e.g. a model's other detail levels, may still read them)")
     p.add_argument("--textures-dir", default="textures", help="folder (under the output folder) the weathered textures go in: give each model sharing a folder its own")
     p.add_argument("--up", choices=["x", "y", "z"], help="the model's up axis (default: its stage's upAxis)")
     p.add_argument("--blender", default=os.environ.get("BLENDER", "blender"))
@@ -1095,7 +1096,8 @@ def weather(args):
     rewritten = rewrite_materials(stage, root, looks, meshes, instances, rel_tex)
     for layer in touched | {root}:
         layer.Save()
-    prune_textures(root_path, args.sublayer, out_dir, rewritten)
+    if not args.keep_textures:
+        prune_textures(root_path, args.sublayer, out_dir, rewritten)
     timing["usd"] = time.time() - t
     timing["total"] = time.time() - t_start
     report = {
