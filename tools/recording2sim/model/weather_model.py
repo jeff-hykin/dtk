@@ -11,6 +11,7 @@ baked into that atlas, and wear is painted over it from the shape:
 - grime: concave corners and occluded places (ambient occlusion baked by Cycles within --grime-width and 5x that)
   darkened toward --grime-color;
 - dust on upward faces (--dust) and scratches (--scratch), both optional;
+- road spray (--road-grime, --road-height): grime on the lowest part (a vehicle's sills and arches), fading upward;
 - a normal-map tweak (--normal-strength): the chips and scratches sunk by the paint's thickness.
 
 The noise is 3D (from each texel's position), so it is seamless across the atlas's seams; everything is seeded (--seed)
@@ -18,7 +19,7 @@ and deterministic.
 
 Output: OUT (a copy of the model's folder, or the folder itself with --in-place) where the weathered meshes' `st` is the
 atlas (authored in the layer that holds each mesh's points; points, topology, physics untouched), textures/
-weathered_{albedo,orm,normal}.png, and each weathered mesh's material rewritten to read them (in place when every mesh
+weathered_{albedo,orm,normal}.png (or --textures-dir), and each weathered mesh's material rewritten to read them (in place when every mesh
 bound to it is weathered and the material is defined in the root layer, else as a new "<name>_weathered" beside it). A
 material that colours from a primvar (a library model's tint, e.g. body_color) keeps its tint: the tint multiplies the
 weathered texture, whose clean paint is scaled by --tint-headroom so chips can read lighter than it (--bake-tint bakes the
@@ -81,6 +82,8 @@ def parse_args(argv=None):
     p.add_argument("--edge-light", type=float, help="lightening of worn convex edges, 0..1 (default 0.16)")
     p.add_argument("--grime", type=float, help="cavity grime 0..1 (default 0.5)")
     p.add_argument("--grime-width", type=float, default=0.03, help="metres: grime's reach from concave edges and its occlusion radius")
+    p.add_argument("--road-grime", type=float, default=0.0, help="0..1 road spray: dirt on the lowest part of the model (a vehicle's sills, arches, bumpers), fading up to --road-height")
+    p.add_argument("--road-height", type=float, default=0.5, help="metres above the model's lowest point where road spray fades out")
     p.add_argument("--dust", type=float, help="dust on upward faces 0..1 (default 0.2)")
     p.add_argument("--scratch", type=float, help="scratches 0..1 (default 0.3)")
     p.add_argument("--noise-scale", type=float, default=0.03, help="metres: size of the noise breaking the wear up")
@@ -100,6 +103,7 @@ def parse_args(argv=None):
     p.add_argument("--samples", type=int, default=16, help="Cycles samples for the occlusion bake")
     p.add_argument("--threads", type=int, default=4, help="CPU threads for the headless Blender bake")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--textures-dir", default="textures", help="folder (under the output folder) the weathered textures go in: give each model sharing a folder its own")
     p.add_argument("--up", choices=["x", "y", "z"], help="the model's up axis (default: its stage's upAxis)")
     p.add_argument("--blender", default=os.environ.get("BLENDER", "blender"))
     p.add_argument("--keep-bake", help="keep (or reuse, when it exists) the Blender bake .npz at this path")
@@ -110,7 +114,7 @@ def parse_args(argv=None):
             setattr(args, k, preset.get(k, default))
     if bool(args.out) == bool(args.in_place):
         p.error("give one of --out DIR or --in-place")
-    for name in ("wear", "grime", "dust", "scratch", "edge_light", "underlayer_roughness", "underlayer_metallic", "tint_headroom", "rubber_patches", "edge_coverage"):
+    for name in ("wear", "grime", "road_grime", "dust", "scratch", "edge_light", "underlayer_roughness", "underlayer_metallic", "tint_headroom", "rubber_patches", "edge_coverage"):
         if not math.isfinite(getattr(args, name)) or not 0 <= getattr(args, name) <= 1:
             p.error(f"--{name} must be between 0 and 1")
     for name in ("edge_width", "profile_edge_width", "grime_width", "noise_scale"):
@@ -917,6 +921,12 @@ def weather(args):
     cavity = np.clip(np.maximum(concave, crevice) + 0.3 * hollow, 0, 1)
     grime = cavity * np.clip(0.7 + 0.35 * n_big + 0.15 * n_fine, 0, 1.3)
     grime = smoothstep(1 - grime_amt, 1.3 - 0.6 * grime_amt, grime) * (grime_amt > 0)
+    if args.road_grime > 0:
+        # road spray: dirt thrown up by the wheels, thickest at the bottom and fading out by --road-height, in streaky patches
+        height = (pos[:, up] - lo[up]) / max(args.road_height, 1e-6)
+        streak = np.clip(0.55 + 0.45 * n_big + 0.25 * n_mid, 0, 1)
+        road = smoothstep(1.0, 0.15, height) * streak * np.clip(args.road_grime * zs["grime"], 0, 1)
+        grime = np.maximum(grime, road)
 
     # dust on what faces up
     dust_amt = np.clip(args.dust * zs["dust"], 0, 1)
@@ -1044,7 +1054,7 @@ def weather(args):
     # ---- write textures, filled past the islands so mips and filtering don't bleed the background in
     t = time.time()
     _, (iy, ix) = ndimage.distance_transform_edt(~valid, return_indices=True)
-    tex_dir = out_dir / "textures"
+    tex_dir = out_dir / args.textures_dir
     tex_dir.mkdir(exist_ok=True)
     index_img = np.full((size, size), -1, np.int64)
     index_img[vy, vx] = np.arange(n_tex)
